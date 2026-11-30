@@ -170,6 +170,12 @@ class Conflict(Exception):
         super().__init__('conflict')
 
 
+class JournalCapacityExhausted(Exception):
+    """Retryable local resource exhaustion, never a terminal delivery conflict."""
+    def __init__(self):
+        super().__init__('journal_capacity_exhausted')
+
+
 class StoreIntegrityError(Exception):
     def __init__(self):
         super().__init__('store_integrity_failed')
@@ -259,7 +265,7 @@ class Vault:
                 # An exact delivery must not prune another ID's durable receipt.
                 # At capacity, fail closed without reclaiming historical records.
                 if len(receipts) >= 10000:
-                    raise Conflict()
+                    raise JournalCapacityExhausted()
                 for name, value in delivery.entries.items():
                     values[name] = value
                     entries[name] = {'revision': mid, 'value_digest': hashlib.sha256(value.encode()).hexdigest()}
@@ -369,6 +375,9 @@ class Worker:
                 outcome = self.vault.commit(message, delivery, self.clock())
             except StoreIntegrityError:
                 outcomes.append('store_integrity_failed')
+                continue
+            except JournalCapacityExhausted:
+                outcomes.append('journal_capacity_exhausted')
                 continue
             except Conflict:
                 outcomes.append(self._terminal(message, 'conflict'))

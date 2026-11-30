@@ -113,6 +113,91 @@ class E2ETests(unittest.TestCase):
                     self.assertEqual(client.get('/api/secret-inbox/status/'+mid).get_json()['status'], 'queued')
                     self.assertEqual(vault.path.read_bytes(), before)
 
+    def test_full_journal_retains_exact_queued_ciphertext_until_retry_has_capacity(self):
+        import hashlib
+        from datetime import datetime, timedelta, timezone
+
+        with tempfile.TemporaryDirectory(dir=os.environ['TMPDIR']) as tmp:
+            root = Path(tmp)
+            dbpath = root/'server'/'queue.sqlite'
+            vault = r.Vault(root/'shared'/'inbox.dpapi')
+            key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+            app = Flask(__name__)
+            app.secret_key = 'synthetic'
+            token = 'synthetic-'+'x'*40
+            install(app, lambda fn: fn, dbpath, lambda: 'synthetic-public', lambda: token)
+            client = app.test_client()
+            headers = {'Authorization': 'Bearer '+token}
+            with client.session_transaction() as session:
+                session['secret_inbox_csrf'] = 'synthetic-csrf'
+            raw = json.dumps({'text': 'OPENAI_API_KEY=synthetic-capacity-retry'}).encode()
+            chunks = [base64.b64encode(key.public_key().encrypt(raw[i:i+190], padding.OAEP(
+                mgf=padding.MGF1(hashes.SHA256()), algorithm=hashes.SHA256(), label=None))).decode()
+                for i in range(0, len(raw), 190)]
+            mid = client.post('/api/secret-inbox/messages', json={'chunks': chunks},
+                              headers={'X-CSRF-Token': 'synthetic-csrf'}).get_json()['id']
+            # A fully valid, physically full scratch journal of historical receipts.
+            expires = (datetime.now(timezone.utc)-timedelta(hours=1)).isoformat()
+            journal = {'entries': {'GITHUB_TOKEN': {'revision': format(9999, '032x'),
+                       'value_digest': hashlib.sha256(b'synthetic-existing').hexdigest()}},
+                       'receipts': {format(i, '032x'): {'digest': '0'*64,
+                                    'names': ['GITHUB_TOKEN'], 'expires_at': expires}
+                                    for i in range(10000)}}
+            self.assertNotIn(mid, journal['receipts'])
+            values = {'GITHUB_TOKEN': 'synthetic-existing', r.JOURNAL: json.dumps(journal)}
+            store.write_store(vault.path, values)
+            r.validate_store(store.read_store(vault.path))
+            before_vault = vault.path.read_bytes()
+
+            class Transport:
+                def __init__(self): self.calls = []
+                def pull(self, *, message_id):
+                    return client.get('/api/secret-inbox/pull', query_string={'id': message_id},
+                                      headers=headers).get_json()['messages']
+                def ack(self, target):
+                    self.calls.append(('ack', target))
+                    response = client.post('/api/secret-inbox/ack/'+target, headers=headers)
+                    if response.status_code != 204:
+                        raise OSError('synthetic-ack-failed')
+                def terminal(self, target, outcome):
+                    self.calls.append(('terminal', target, outcome))
+                    response = client.post('/api/secret-inbox/terminal/'+target+'/'+outcome, headers=headers)
+                    if response.status_code != 204:
+                        raise OSError('synthetic-terminal-failed')
+
+            def row():
+                with closing(sqlite3.connect(dbpath)) as db:
+                    return db.execute('SELECT * FROM inbox WHERE id=?', (mid,)).fetchone()
+
+            transport = Transport()
+            before_row = row()
+            before_pull = transport.pull(message_id=mid)
+            self.assertIsNotNone(before_row[-1])
+            outcomes = r.Worker(transport, vault, key).poll(message_id=mid)
+            self.assertEqual(row(), before_row, 'resource exhaustion must not delete queued ciphertext')
+            self.assertEqual(outcomes, ['journal_capacity_exhausted'])
+            self.assertEqual(transport.calls, [])
+            self.assertEqual(transport.pull(message_id=mid), before_pull)
+            self.assertEqual(client.get('/api/secret-inbox/status/'+mid).get_json()['status'], 'queued')
+            self.assertEqual(vault.path.read_bytes(), before_vault)
+            # Fixture-only capacity release: production code must not prune any ID.
+            with store.edit_store(vault.path) as saved:
+                retained = json.loads(saved[r.JOURNAL])
+                del retained['receipts'][format(0, '032x')]
+                saved[r.JOURNAL] = json.dumps(retained)
+            self.assertEqual(r.Worker(transport, r.Vault(vault.path), key).poll(message_id=mid),
+                             ['stored_acknowledged'])
+            self.assertEqual(transport.calls, [('ack', mid)])
+            self.assertEqual(client.get('/api/secret-inbox/status/'+mid).get_json()['status'], 'stored')
+            self.assertIsNone(row()[-1])
+            saved = store.read_store(vault.path)
+            self.assertEqual(saved['OPENAI_API_KEY'], 'synthetic-capacity-retry')
+            self.assertEqual(saved['GITHUB_TOKEN'], 'synthetic-existing')
+            final = json.loads(saved[r.JOURNAL])
+            self.assertEqual(final['receipts'], {**retained['receipts'],
+                                              mid: final['receipts'][mid]})
+            self.assertEqual(final['entries']['OPENAI_API_KEY']['revision'], mid)
+
     def test_expired_queue_never_becomes_stored_and_unknown_ack_cannot_mint_receipt(self):
         with tempfile.TemporaryDirectory(dir=os.environ['TMPDIR']) as tmp:
             dbpath=Path(tmp)/'queue.sqlite'

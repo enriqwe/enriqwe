@@ -41,8 +41,8 @@ const {webcrypto}=require('node:crypto');
   vm.runInNewContext(source,context);
   await handler({preventDefault(){}});
   assert(nodes.status.textContent.includes(id),mode+': receipt ID must survive every post-enqueue outcome');
-  const terminal=['stored','expired','rejected','conflict'].includes(mode);
-  if(nodes.payload.value!==(edited?(edit==='reverted'?text:newerText):terminal?'':text)) failures.push(mode+'/'+edit+': newer unsent input must survive terminal receipt');
+  const clearsInput=['stored','expired','rejected'].includes(mode);
+  if(nodes.payload.value!==(edited?(edit==='reverted'?text:newerText):clearsInput?'':text)) failures.push(mode+'/'+edit+': input must survive conflict or pending receipt and all newer edits');
   if(edited){
    assert.equal(polls,2);
    if(!/edición actual no se ha enviado/i.test(nodes.status.textContent)) failures.push(mode+'/'+edit+': current edit must be reported as not sent');

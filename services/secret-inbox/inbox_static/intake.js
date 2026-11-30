@@ -13,10 +13,10 @@ document.getElementById('secret-form').addEventListener('submit', async event =>
   const text = payload.value; // Never trim/normalize the submitted text.
   const submittedRevision = inputRevision;
   if (!text || text.includes('\0')) { show('Introduce un texto válido.', 'error'); return; }
-  function showTerminal(message, kind) {
+  function showTerminal(message, kind, preserveInput = false) {
     const field = document.getElementById('payload');
     const hasUnsentEdit = inputRevision !== submittedRevision;
-    if (!hasUnsentEdit) field.value = '';
+    if (!hasUnsentEdit && !preserveInput) field.value = '';
     show(message + (hasUnsentEdit ? ' La edición actual no se ha enviado; se conserva en el campo.' : ''), kind);
   }
   const button = document.getElementById('submit'); button.disabled = true;
@@ -47,7 +47,7 @@ document.getElementById('secret-form').addEventListener('submit', async event =>
       }
       if (['expired', 'rejected', 'conflict'].includes(state.status)) {
         const messages = {expired:'Caducado sin confirmación de guardado.', rejected:'Rechazado por el receptor; no se ha guardado.', conflict:'Conflicto; esta entrega no se ha guardado.'};
-        showTerminal(messages[state.status] + ' ID: ' + receipt.id, 'error');
+        showTerminal(messages[state.status] + ' ID: ' + receipt.id, 'error', state.status === 'conflict');
         return;
       }
       if (state.status !== 'queued') throw new Error();
