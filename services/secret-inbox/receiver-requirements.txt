@@ -1,0 +1,3 @@
+# Tested native Windows receiver dependency; run in native Windows Hermes Python.
+# The approved DPAPI implementation is packaged in hermes_shared_inbox (relative imports).
+cryptography==50.0.2

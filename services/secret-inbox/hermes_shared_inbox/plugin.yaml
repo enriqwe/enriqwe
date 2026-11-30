@@ -1,0 +1,11 @@
+name: hermes-shared-inbox
+version: 0.2.0
+description: "Bulk read-only source from a dedicated shared Windows DPAPI inbox; self-contained DPAPI implementation, no agent-visible tools."
+author: enriqwe
+kind: standalone
+provides_tools: []
+provides_hooks: []
+provides_middleware: []
+requires_env: []
+requires_hermes: ">=0.21.4"
+pip_dependencies: []
