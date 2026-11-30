@@ -360,7 +360,7 @@ class ReceiverTests(unittest.TestCase):
         self.assertNotIn('value', json.dumps(receipt))
         self.assertIsNone(vault.receipt('b'*32))
 
-    def test_worker_reports_write_crossing_expiry_without_acknowledging(self):
+    def test_worker_acknowledges_completed_write_even_when_expiry_crosses(self):
         m = self.module()
         message = self.message()
         current = [self.now]
@@ -376,8 +376,8 @@ class ReceiverTests(unittest.TestCase):
                 return 'stored'
         transport = Transport()
         worker = m.Worker(transport, SlowVault(), self.key, clock=lambda: current[0])
-        self.assertEqual(worker.poll(), ['stored_expired'])
-        self.assertEqual(transport.acks, [])
+        self.assertEqual(worker.poll(), ['stored_acknowledged'])
+        self.assertEqual(transport.acks, [message['id']])
 
     def test_refuses_nondedicated_directory_before_acl_or_vault_write(self):
         m = self.module()

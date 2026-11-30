@@ -41,14 +41,29 @@ mixed response or duplicate is rejected before decrypt/store/terminal/ACK. Empty
 target responses are not reported as successful delivery. The unscoped API remains
 compatible and is **never used by the production verification procedure**.
 
-Enqueue, exact pull, status and ID-specific ACK/terminal do not run global expiry
-or pruning. Existing encrypted rows are therefore preserved throughout the test.
-Legacy unscoped pulls retain their existing housekeeping; do not run one during
+No request runs global expiry mutations or pruning, including legacy unscoped
+pulls. All retained rows count toward the hard capacity of 200, regardless of
+status, age or remaining ciphertext. The count and insert share `BEGIN IMMEDIATE`;
+at or above capacity enqueue returns 429 without modifying any existing ID.
+No rows are automatically removed to regain capacity: separately authorized
+retention work is required before further intake. Existing queues above the limit
+are preserved and reject new enqueues. Do not run unscoped consumers during
 verification. Expired status is computed from timezone-aware instants without
 mutating ciphertext. A deterministic offset fixture reproduced `queued` after
 expiry under lexical comparison; this does not establish that the previously
 observed production response had that cause (its response may have been stale).
-Expired/malformed timestamps cannot be ACKed into `stored`.
+Expiry is an admission deadline, not a deadline for completing a durable delivery.
+Pull excludes expired entries and the receiver checks expiry again under the local
+store lock before starting the write. Once write, validated readback and requested
+per-ID evidence complete, the receiver ACKs even if the deadline crossed during
+storage or before ACK. The authenticated ACK is the trusted receiver's attestation
+of completed storage; the server does not independently inspect a local receipt.
+It accepts a late ACK for a still-queued ID with a valid original lifetime, not
+unknown IDs, corrupt lifetimes or terminal rejection/conflict states. Before ACK,
+status may report `expired`; a later successful ACK changes it to `stored`.
+An ACK transport failure remains `stored_ack_pending`, never a claimed backend
+success. A restart after expiry does not re-pull the expired payload; any later
+ACK recovery requires retained local evidence and a separately reviewed procedure.
 
 Optional per-ID DPAPI evidence is created only after actual durable vault readback,
 read back itself, and completed before ACK. It contains hashes, not secret values.
@@ -95,7 +110,12 @@ DPAPI integrity and UI receipt tests are retained.
    values. Verify the pinned base and module/dashboard hashes. Preserve dirty
    worktrees; use an isolated branch and an allowlisted snapshot before editing.
 2. Close `SECRET_INBOX_ENABLED` to `0` (an activation flag, not key/token rotation),
-   verify generic 503, allow in-flight requests to quiesce. Preserve both old queues.
+   verify generic 503. Disable the general receiver scheduled task (preserve its
+   original configuration/enabled state) and verify zero receiver processes.
+   Independently verify legacy dashboard writers/consumers and in-flight requests
+   are quiescent before taking the snapshot; a 503 from the new gate alone does
+   not prove this. Preserve both old queues. If quiescence cannot be verified,
+   stop with intake closed, without touching payloads.
 3. Snapshot the existing Fly volume; verify that the same snapshot ID is `created`.
    Reconcile IDs and ciphertext hashes through metadata-only inspection while
    writers are frozen; do not open payloads. Save existing image/config for rollback.
@@ -113,8 +133,12 @@ DPAPI integrity and UI receipt tests are retained.
    Reuse the existing production config unchanged. No builder/app/volume/resources,
    runtime command, key or token changes. Compare mounted-volume metadata and
    non-secret runtime settings before and after. CI verifies code; it never deploys.
-5. Keep the receiver's general scheduled task stopped during the test. Use an
-   authenticated browser to enqueue a **new synthetic marker only**, then obtain its
+5. Only after a fresh independent review of the exact release diff and verified
+   readiness, keep the general receiver scheduled task **disabled**, verify zero
+   receiver processes again, then briefly set `SECRET_INBOX_ENABLED` to literal `1`.
+   Verify the authenticated `/secrets/` page is available (not 503) before enqueue.
+   The gate is global: opening it permits intake, but does not start a consumer.
+   Use an authenticated browser to enqueue a **new synthetic marker only**, then obtain its
    exact ID. Never reuse/manipulate an expired synthetic message. Run the receiver
    with existing explicitly provisioned profile/vault/credential paths and public
    key pin, plus `--message-id ID --once --receipt-dir DEDICATED_ABSOLUTE_DIRECTORY`.
@@ -123,10 +147,15 @@ DPAPI integrity and UI receipt tests are retained.
 6. Require `stored_acknowledged`, target-only local marker proof, independent exact
    backend status `stored` with `stored_at`, and visible UI success. Reconcile all
    pre-existing IDs/ciphertext fingerprints unchanged. Health checks and 202 alone
-   do not establish success. Do not enable a general consumer as a side effect.
+   do not establish success. Close the brief test window by setting
+   `SECRET_INBOX_ENABLED` to `0` and verify generic 503 again. Record the final gate
+   and task states explicitly; leave the general task disabled. Any sustained
+   intake activation or general-consumer restart is a separate reviewed step,
+   never a side effect of a successful scoped test.
 7. On failed readiness/session/E2E, close activation again and retain all data and
    evidence. Never claim repaired. Roll back using the pinned base digest with the
-   same existing config; leave intake closed, and do not roll back the data volume
+   same existing config; explicitly retain `SECRET_INBOX_ENABLED=0` and the general
+   task disabled, verify 503 and zero receiver processes after rollback. Do not roll back the data volume
    or erase newer accepted ciphertext. Re-read health/image after rollback.
 
 Per-ID receipt directories must be dedicated and separate from the shared vault;

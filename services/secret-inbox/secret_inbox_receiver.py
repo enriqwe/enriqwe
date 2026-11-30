@@ -372,16 +372,16 @@ class Worker:
                 continue
             except Rejected:
                 if self.clock() >= timestamp(message['expires_at']):
-                    outcomes.append('write_failed')  # Server expires it; never stored.
+                    # Admission rejected before write; no durable success claimed.
+                    outcomes.append('write_failed')
                 else:
                     outcomes.append(self._terminal(message, 'rejected'))
                 continue
             except Exception:
                 outcomes.append('write_failed')
                 continue
-            if self.clock() >= timestamp(message['expires_at']):
-                outcomes.append(outcome + '_expired')
-                continue
+            # commit returns only after durable write, validated readback and any
+            # requested per-ID receipt. Expiry gates delivery start, not its ACK.
             try:
                 self.transport.ack(message['id'])
             except Exception:
