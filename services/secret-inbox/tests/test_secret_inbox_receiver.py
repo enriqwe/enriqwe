@@ -86,9 +86,10 @@ class ReceiverTests(unittest.TestCase):
         self.assertEqual(vault.commit(first, m.decode_message(first, self.key, self.now), self.now), 'duplicate')
         rotated = self.message(value='second\n', expected='a'*32, mid='b'*32)
         self.assertEqual(vault.commit(rotated, m.decode_message(rotated, self.key, self.now), self.now), 'stored')
-        # Restart/replay of the old delivery cannot undo a later rotation.
+        # Restart/replay cannot undo a later rotation or attest its replaced value.
         restarted = m.Vault(self.vault)
-        self.assertEqual(restarted.commit(first, m.decode_message(first, self.key, self.now), self.now), 'duplicate')
+        with self.assertRaises(m.StoreIntegrityError):
+            restarted.commit(first, m.decode_message(first, self.key, self.now), self.now)
         self.assertEqual(store.read_store(self.vault)['OPENAI_API_KEY'], 'second\n')
         for conflict in [self.message(mid='c'*32), self.message(expected='a'*32, mid='d'*32),
                          self.message(value='changed-ciphertext', mid='a'*32)]:

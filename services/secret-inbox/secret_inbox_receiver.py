@@ -256,7 +256,8 @@ class Vault:
                           or name not in values
                           or hashlib.sha256(values[name].encode()).hexdigest() != previous['value_digest']):
                         raise Conflict()
-                receipts = {k: v for k, v in receipts.items() if timestamp(v['expires_at']) > now}
+                # An exact delivery must not prune another ID's durable receipt.
+                # At capacity, fail closed without reclaiming historical records.
                 if len(receipts) >= 10000:
                     raise Conflict()
                 for name, value in delivery.entries.items():
@@ -275,13 +276,15 @@ class Vault:
                 meta = journal['entries'][name]
                 if hashlib.sha256(values[name].encode()).hexdigest() != meta['value_digest']:
                     raise StoreIntegrityError()
+            # Always bind durable readback to THIS delivery, including retries.
+            # A historical receipt alone cannot attest a concurrently rotated value.
+            if receipt['names'] != list(delivery.entries) or any(
+                    journal['entries'][name]['revision'] != mid or values[name] != value
+                    for name, value in delivery.entries.items()):
+                raise StoreIntegrityError()
             if self.receipt_dir is not None:
                 # This evidence is emitted ONLY from the actual durable readback.
                 # It is historical write evidence, not proof of backend ACK.
-                if receipt['names'] != list(delivery.entries) or any(
-                        journal['entries'][name]['revision'] != mid or values[name] != value
-                        for name, value in delivery.entries.items()):
-                    raise StoreIntegrityError()
                 evidence = {'id': mid, 'status': 'stored', 'message_digest': digest,
                             'value_digests': {name: hashlib.sha256(values[name].encode()).hexdigest()
                                               for name in receipt['names']}}
