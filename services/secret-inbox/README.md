@@ -63,7 +63,7 @@ or backend ACK. Backend `stored` must be checked independently. Never call the o
 Run on native Windows with dependencies from `receiver-requirements.txt` and
 `Flask==3.1.3`, plus existing Node and the real Hermes secret-source API on
 `PYTHONPATH` (CI checks out `NousResearch/hermes-agent` at
-`d669c06848501c654946dc6bdadbf68b73a4d92b` read-only, without installing/running
+`37106c475cabbcab4069af01d7116c2754f822e5` read-only, without installing/running
 Hermes or creating a profile). No fabricated Hermes API is substituted. Set `TMPDIR` to a dedicated scratch directory:
 
 ```text
