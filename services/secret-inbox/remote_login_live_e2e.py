@@ -28,7 +28,7 @@ def main():
         from cryptography.hazmat.primitives.asymmetric import rsa
         from playwright.sync_api import sync_playwright, expect
         import re
-        from agent.vault_store import VaultStore
+        from profile_login_vault import ProfileLoginVault
         from tools.browser_supervisor import SUPERVISOR_REGISTRY
         from tools import browser_vault_tool as bvt
         from agent.redact import redact_registered_vault_values
@@ -71,7 +71,8 @@ def main():
                 assert client.post('/api/secret-inbox/ack/'+mid, headers=headers).status_code == 204
             def terminal(self, *args):
                 raise AssertionError('unexpected terminal')
-        native = VaultStore(home/'vault')
+        (home/'config.yaml').write_text('vault: {key_storage: file}', encoding='utf-8')
+        native = ProfileLoginVault(home)
         inbox = BrowserLoginVault(native, home/'browser-login-inbox'/'receipts')
         # Routing must never send a login into the bulk environment store.
         class NoEnvironment:
@@ -108,9 +109,8 @@ def main():
                 context.route('**/*', route_handler)
                 page = context.pages[0]
                 page.goto('https://enriqwe.es/secrets/')
-                payload = {'version':1, 'kind':'login', 'origin':'https://enriqwe.es',
-                    'identifier_type':'email', 'identifier':identifier, 'password':password}
-                page.locator('#payload').fill(json.dumps(payload))
+                page.locator('#login-identifier').fill(identifier)
+                page.locator('#login-password').fill(password)
                 page.locator('#submit').click()
                 expect(page.locator('#status')).to_contain_text('ID:')
                 assert len(enqueue_ids) == 1
@@ -131,7 +131,7 @@ def main():
                 supervisor = SUPERVISOR_REGISTRY.get_or_start(task, 'ws://127.0.0.1:'+port+endpoint)
                 public_raw = bvt._handle_vault({'action':'fill', 'handle':receipt['handle']}, task_id=task)
                 public_fill = json.loads(public_raw)
-                assert public_fill['success'] and public_fill['filled_fields'] == 1, public_fill
+                assert public_fill['success'] and public_fill['filled_fields'] == 2 and public_fill['identifier_filled'], public_fill
                 assert password not in public_raw
                 raw = bvt.browser_vault_fill(receipt['handle'], task_id=task, with_identifier=True)
                 filled = json.loads(raw)

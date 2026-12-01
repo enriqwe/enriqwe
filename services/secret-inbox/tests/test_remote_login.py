@@ -148,9 +148,21 @@ class RemoteLoginTests(unittest.TestCase):
             args = argparse.Namespace(profile_home=str(home), credentials='transport/credentials.dpapi',
                 vault=str(root/'environment'/'shared.dpapi'), public_key_sha256=pin,
                 receipt_dir=None, enable_browser_logins=True)
-            with patch('hermes_shared_inbox.dpapi_store.read_store', return_value={
+            (home/'config.yaml').write_text('vault:\n  key_storage: keychain\n', encoding='utf-8')
+            with patch.dict(os.environ, {'HERMES_HOME': str(root/'other-profile')}), patch('hermes_shared_inbox.dpapi_store.read_store', return_value={
                     'SECRET_INBOX_PRIVATE_KEY': pem, 'SECRET_INBOX_RECEIVER_TOKEN': 'synthetic-'+'x'*40}):
                 worker = r.load_worker(args)
             self.assertIsInstance(worker.vault, DeliveryRouter)
             self.assertEqual(worker.vault.login_vault.native._base, home/'vault')
             self.assertEqual(worker.vault.login_vault.receipt_dir, home/'browser-login-inbox'/'receipts')
+            native = worker.vault.login_vault.native
+            from agent import vault_keychain as kc
+            keys = {}
+            def store(ref, key):
+                self.assertEqual(ref['vault_dir'], str((home/'vault').resolve()))
+                keys[ref['account']] = key
+            with patch('agent.vault_store.configured_key_storage', side_effect=AssertionError('inherited config forbidden')), patch.object(kc, 'store_key', side_effect=store), patch.object(kc, 'load_key', side_effect=lambda ref: keys[ref['account']]):
+                handle = native.add_item('login', 'synthetic', {'identifier_type': 'username', 'identifier': 'synthetic', 'password': 'synthetic-only'}, origin='https://enriqwe.es')
+                self.assertEqual(native.resolve_secret(handle.id), {'password': 'synthetic-only'})
+            self.assertFalse((home/'vault'/'vault.key').exists())
+            self.assertFalse((root/'other-profile').exists())

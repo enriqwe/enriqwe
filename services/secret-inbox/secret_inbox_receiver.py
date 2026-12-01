@@ -524,12 +524,12 @@ def load_worker(args):
     transport = HTTPSInbox(credentials['SECRET_INBOX_RECEIVER_TOKEN'])
     environment_vault = Vault(vault_path, receipt_dir=getattr(args, 'receipt_dir', None))
     if getattr(args, 'enable_browser_logins', False):
-        from agent.vault_store import VaultStore
+        from profile_login_vault import ProfileLoginVault
         from browser_login_inbox import BrowserLoginVault, DeliveryRouter
         # Explicit profile path, not inherited process HERMES_HOME or a shared env store.
         native_path = home / 'vault'
         reject_reparse(native_path)
-        login_vault = BrowserLoginVault(VaultStore(native_path), home / 'browser-login-inbox' / 'receipts')
+        login_vault = BrowserLoginVault(ProfileLoginVault(home), home / 'browser-login-inbox' / 'receipts')
         return Worker(transport, DeliveryRouter(environment_vault, login_vault), key)
     return Worker(transport, environment_vault, key)
 

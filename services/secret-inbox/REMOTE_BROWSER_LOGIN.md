@@ -26,20 +26,30 @@ profiles and cannot be inferred safely from old free-form deliveries.
 
 ## Remote input (no local user step)
 
-After the bridge has been installed and enabled by the operator, the user submits
-an explicit JSON object in the **existing** textarea at
-`https://enriqwe.es/secrets/`. For example, with synthetic placeholder values only:
+After the bridge and this form have been installed and enabled by the operator,
+open `https://enriqwe.es/secrets/`, leave **Login del navegador** selected, and fill
+URL, username and password. The URL must be literally `https://enriqwe.es` (no path,
+userinfo or port). The browser constructs and validates the version-1 login JSON
+envelope automatically, then encrypts it before any request. No JSON authoring is
+required. The password is preserved byte-for-byte; padded usernames are rejected.
+Only a stored receipt shows **native browser login (browser_vault)** success.
+Rejection, conflict, failed enqueue and unconfirmed receipts never show success
+or retry the login as an environment `INBOX_<ID>` entry.
 
-```json
-{"version":1,"kind":"login","origin":"https://enriqwe.es","identifier_type":"email","identifier":"fixture@example.invalid","password":"SYNTHETIC-PLACEHOLDER-NOT-A-CREDENTIAL"}
-```
+**Secretos / variables (modo anterior)** retains the previous textarea semantics,
+including explicit JSON envelopes for compatibility and opaque INBOX storage for
+unlabelled free text. Its success message names the secrets/variables destination;
+it does not claim that free text became a browser login. Never enter credentials
+in chat, shell arguments, files, tickets or an LLM prompt.
 
-This is entered only on the HTTPS secrets page, never in chat, shell arguments,
-files, tickets or an LLM prompt. `identifier_type` is `email`, `username` or `phone`.
-Password bytes are preserved; padded identifiers are rejected rather than silently
-trimmed by the native API. Extra fields, duplicate JSON keys, empty fields and
-malformed envelopes fail closed. Existing non-login intake semantics are unchanged.
-This MVP uses an explicit JSON envelope, not a new structured form.
+Key storage is bound to the selected Techie home's exact `config.yaml`, using the
+real `vault.key_storage` key. The receiver-local `ProfileLoginVault` subclass keeps
+native encryption, locking and item APIs but does not consult inherited process
+`HERMES_HOME` or mutate global configuration. An explicit `file` or `keychain`
+policy is required; missing, malformed, duplicate or interpolated policy fails
+closed. Keychain mode never falls back to a file; foreign key references,
+conflicting file keys and missing referenced keys are refused. No real profile
+configuration or keychain was opened during these synthetic tests.
 
 Remote success remains `/api/secret-inbox/status/ID` with `status=stored` and
 `stored_at`, shown by the current page. That status is ACKed only after native
@@ -55,7 +65,8 @@ ACK. Operator-reviewed recovery is required for that uncommon crash window.
    for updating/restarting **only** `HermesSharedInboxReceiver`, not the Hermes
    gateway or another profile. Preserve its task definition, enabled/running state
    and installed source hashes as rollback evidence. Do not copy secret values.
-2. Install `secret_inbox_receiver.py` and `browser_login_inbox.py` together into the
+2. Install `secret_inbox_receiver.py`, `browser_login_inbox.py` and
+   `profile_login_vault.py` together into the
    existing Techie receiver tool directory using a unique backup of old code.
    Use the existing approved Hermes Python environment (native vault API required),
    public-key pin and transport credential paths; add `--enable-browser-logins` to
@@ -79,9 +90,9 @@ ACK. Operator-reviewed recovery is required for that uncommon crash window.
    The user never needs to touch the miniPC or manually add a Hermes login.
 
 No Fly image, resource, secret, gate, scheduled task or installed live receiver
-was changed during development. A Fly deploy is not needed for this MVP: the
-existing intake already transports the encrypted text envelope unchanged.
-Rollback is restoring the backed-up two-module receiver code/task action, not
+was changed during development. The structured form requires a separately approved
+web release; none was performed. The encrypted transport itself is unchanged.
+Rollback is restoring the backed-up receiver modules/task action and web assets, not
 removing any accepted queue row or real saved login. Do not delete the new module
 while an enabled receiver imports it.
 
@@ -99,11 +110,9 @@ validated as exactly 32 lowercase hex characters before filesystem access.
 
 The agent can use the native opaque handle with `browser_vault action=fill` after
 opening the login page; exact-origin and in-page navigation checks remain Hermes'
-existing ones. The public tool fills the password only; username/email is native
-metadata and normally typed by the agent. The existing native Python fill function
-also supports `with_identifier=True` for a completely model-blind full-form fill;
-the synthetic browser test exercises both, without claiming that flag exists in
-the model-facing tool schema. This change does not add a remote login tool that
+existing ones. On the CI-pinned Hermes revision the public tool fills both username
+and password (`identifier_filled=true`); the native Python full-form fill is also
+verified. Neither result exposes the password. This change does not add a remote login tool that
 returns passwords or codes.
 
 ## Verified synthetic checks
