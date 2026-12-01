@@ -6,17 +6,44 @@ function toDer(pem) { return Uint8Array.from(atob(pem.replace(/-----(BEGIN|END) 
 function toB64(bytes) { let value = ''; for (const byte of bytes) value += String.fromCharCode(byte); return btoa(value); }
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const payload = document.getElementById('payload');
+const mode = document.getElementById('delivery-mode');
+const origin = document.getElementById('login-origin');
+const identifier = document.getElementById('login-identifier');
+const password = document.getElementById('login-password');
 let inputRevision = 0;
-payload.addEventListener('input', () => { inputRevision++; });
+for (const field of [payload, mode, origin, identifier, password]) {
+  if (field) field.addEventListener('input', () => { inputRevision++; });
+}
+if (mode) mode.addEventListener('change', () => {
+  inputRevision++;
+  document.getElementById('login-fields').hidden = mode.value !== 'login';
+  document.getElementById('secret-fields').hidden = mode.value === 'login';
+});
 document.getElementById('secret-form').addEventListener('submit', async event => {
   event.preventDefault();
-  const text = payload.value; // Never trim/normalize the submitted text.
+  const isLogin = mode && mode.value === 'login';
+  let text = payload.value; // Never trim/normalize the submitted text.
+  if (isLogin) {
+    const valid = value => value && !value.includes('\0') && new TextEncoder().encode(value).length <= 4096;
+    if (origin.value !== 'https://enriqwe.es' || !valid(identifier.value) || identifier.value !== identifier.value.trim() || !valid(password.value)) {
+      show('Login no válido: usa el origen exacto https://enriqwe.es, usuario sin espacios exteriores y contraseña no vacía (máximo 4096 bytes por campo).', 'error');
+      return;
+    }
+    text = JSON.stringify({version:1, kind:'login', origin:origin.value, identifier_type:'username', identifier:identifier.value, password:password.value});
+  }
+  let loginDestination = isLogin;
+  if (!isLogin) {
+    try { loginDestination = JSON.parse(text).kind === 'login'; } catch (_) { /* Legacy non-JSON text. */ }
+  }
   const submittedRevision = inputRevision;
   if (!text || text.includes('\0')) { show('Introduce un texto válido.', 'error'); return; }
   function showTerminal(message, kind, preserveInput = false) {
     const field = document.getElementById('payload');
     const hasUnsentEdit = inputRevision !== submittedRevision;
-    if (!hasUnsentEdit && !preserveInput) field.value = '';
+    if (!hasUnsentEdit && !preserveInput) {
+      if (isLogin) { identifier.value = ''; password.value = ''; }
+      else field.value = '';
+    }
     show(message + (hasUnsentEdit ? ' La edición actual no se ha enviado; se conserva en el campo.' : ''), kind);
   }
   const button = document.getElementById('submit'); button.disabled = true;
@@ -42,7 +69,8 @@ document.getElementById('secret-form').addEventListener('submit', async event =>
       const state = await check.json();
       if (state.id !== receipt.id) throw new Error();
       if (state.status === 'stored') {
-        showTerminal('Guardado verificado en el vault local. ID: ' + receipt.id + '. Si era texto sin etiqueta: INBOX_' + receipt.id.toUpperCase() + '. No confirma activación en procesos ya abiertos.', 'ok');
+        const destination = loginDestination ? 'native browser login (browser_vault), no secretos/variables' : 'secretos/variables del vault local';
+        showTerminal('Guardado verificado en ' + destination + '. ID: ' + receipt.id + (loginDestination ? '.' : '. Si era texto sin etiqueta: INBOX_' + receipt.id.toUpperCase() + '.') + ' No confirma activación en procesos ya abiertos.', 'ok');
         return;
       }
       if (['expired', 'rejected', 'conflict'].includes(state.status)) {

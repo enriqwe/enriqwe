@@ -31,7 +31,7 @@ def guard(event, args):
     if event == 'subprocess.Popen':
         import subprocess
         expected = [['node', str(ROOT/'tests'/name), str(ROOT/'inbox_static'/'intake.js')]
-                    for name in ('browser_intake.cjs', 'browser_receipts.cjs')]
+                    for name in ('browser_intake.cjs', 'browser_receipts.cjs', 'browser_login_form.cjs')]
         if args[1] not in expected and args[1] not in [subprocess.list2cmdline(cmd) for cmd in expected]:
             raise RuntimeError('test_subprocess_forbidden')
 

@@ -72,6 +72,9 @@ def extract_text(text, mid):
     opaque_mid = None
     if text.lstrip().startswith(('{', '[')):
         entries = strict_json(text)
+        if isinstance(entries, dict) and entries.get('kind') == 'login':
+            from browser_login_inbox import parse_login
+            return parse_login(entries)
         if type(entries) is not dict or not entries:
             raise Rejected()
         # Optional explicit compare-and-swap envelope inside the existing text.
@@ -519,7 +522,16 @@ def load_worker(args):
     if hashlib.sha256(public_der).hexdigest() != args.public_key_sha256:
         raise Rejected()
     transport = HTTPSInbox(credentials['SECRET_INBOX_RECEIVER_TOKEN'])
-    return Worker(transport, Vault(vault_path, receipt_dir=getattr(args, 'receipt_dir', None)), key)
+    environment_vault = Vault(vault_path, receipt_dir=getattr(args, 'receipt_dir', None))
+    if getattr(args, 'enable_browser_logins', False):
+        from profile_login_vault import ProfileLoginVault
+        from browser_login_inbox import BrowserLoginVault, DeliveryRouter
+        # Explicit profile path, not inherited process HERMES_HOME or a shared env store.
+        native_path = home / 'vault'
+        reject_reparse(native_path)
+        login_vault = BrowserLoginVault(ProfileLoginVault(home), home / 'browser-login-inbox' / 'receipts')
+        return Worker(transport, DeliveryRouter(environment_vault, login_vault), key)
+    return Worker(transport, environment_vault, key)
 
 
 def run(worker, *, once, message_id=None, sleep=None, jitter=None, emit=print):
@@ -560,6 +572,8 @@ def main(argv=None):
     parser.add_argument('--public-key-sha256', required=True, help='expected SHA256 of RSA public SPKI DER')
 
     parser.add_argument('--once', action='store_true')
+    parser.add_argument('--enable-browser-logins', action='store_true',
+                        help='route explicit enriqwe.es logins to this techie profile native browser vault')
     parser.add_argument('--message-id', help='strict one-message selection; requires --once and --receipt-dir')
     parser.add_argument('--receipt-dir', help='dedicated directory for target-only DPAPI readback evidence')
     args = parser.parse_args(argv)
