@@ -1,4 +1,11 @@
 **
 !secret_inbox_web.py
+!templates/
+templates/**
+!templates/secret_inbox.html
+!inbox_static/
+inbox_static/**
+!inbox_static/intake.css
+!inbox_static/intake.js
 !Dockerfile
 !Dockerfile.dockerignore

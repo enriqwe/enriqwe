@@ -7,7 +7,7 @@ sources and browser logins remain separate; this bridge is opt-in.
 This subtree is deliberately independent of the historical dashboard at repository
 root. It does not replace that application's architecture. The production dashboard
 is inherited byte-for-byte from a verified immutable image; only its already-wired
-`secret_inbox_web.py` module is replaced.
+`secret_inbox_web.py` module and the secret-inbox form assets are replaced.
 
 ## Production provenance
 
@@ -25,7 +25,17 @@ is inherited byte-for-byte from a verified immutable image; only its already-wir
   It matches the preserved candidate module exactly.
 - Inherited dashboard SHA256:
   `de246c48a628c274a48f2e0024f2fbaf38b1e00a956e35b2f13416a75b9a738a`.
-  The Docker build guards both hashes before its single allowlisted COPY.
+  The Docker build guards both hashes before the four exact allowlisted COPYs.
+- Overlay files, relative to this subtree, and their destinations under inherited
+  workdir `/home/flow/.openclaw/workspace/enriqwe/`:
+  `secret_inbox_web.py` -> `secret_inbox_web.py`,
+  `templates/secret_inbox.html` -> `templates/secret_inbox.html`,
+  `inbox_static/intake.css` -> `inbox_static/intake.css`, and
+  `inbox_static/intake.js` -> `inbox_static/intake.js`.
+  `Dockerfile.dockerignore` denies everything else except the Docker recipe files
+  and these exact sources. Parent-directory traversal exceptions are followed by
+  explicit subtree denials before allowing individual files, so sibling/nested
+  assets stay excluded. Receiver modules, credentials and keys are not in the context.
 - The original base-image Git ref is **not attested**. The pinned production image
   is the dependency/source artifact, not proof that repository main built the base.
   The older proposed overlay based on digest `8332e23b...` is not current production
@@ -79,6 +89,12 @@ or backend ACK. Backend `stored` must be checked independently. Never call the o
 
 ## Tests
 
+Packaging regression (`python -B -m unittest discover -s tests -p test_release_recipe.py -v`)
+was run RED against the module-only overlay: missing form/assets COPYs and missing
+dockerignore exceptions. It checks the exact source/destination allowlist, unchanged
+base digest/hash guards and inherited runtime, plus nonempty source files and the
+template's CSS/JS references. These are source-recipe checks, not a Docker build.
+
 Run on native Windows with dependencies from `receiver-requirements.txt` and
 `Flask==3.1.3`, plus existing Node and the real Hermes secret-source API on
 `PYTHONPATH` (CI checks out `NousResearch/hermes-agent` at
@@ -109,6 +125,14 @@ before moving to the next implementation. Existing security/idempotence/expiry,
 DPAPI integrity and UI receipt tests are retained.
 
 ## Release and rollback (existing production only)
+
+**Release boundary:** merging the browser-login source did not activate the feature.
+It remains inactive until this overlay correction is published, a separately
+approved web image containing the module, template and CSS/JS is deployed, and the
+receiver undergoes the controlled cutover in [REMOTE_BROWSER_LOGIN.md](REMOTE_BROWSER_LOGIN.md).
+This packaging follow-up runs no image build/deploy and changes no installed
+receiver, scheduled task, app/environment, key or token. The steps below are an
+operator-only release procedure, not authorization to execute them in this PR.
 
 1. Record machine image/config metadata without inspecting environment secret
    values. Verify the pinned base and module/dashboard hashes. Preserve dirty
