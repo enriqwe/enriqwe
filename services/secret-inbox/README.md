@@ -1,5 +1,9 @@
 # Secret inbox: maintained production overlay and Windows receiver
 
+For the explicit remote website-login path into native `browser_vault`, see
+[Remote browser-login bridge](REMOTE_BROWSER_LOGIN.md). Environment secret
+sources and browser logins remain separate; this bridge is opt-in.
+
 This subtree is deliberately independent of the historical dashboard at repository
 root. It does not replace that application's architecture. The production dashboard
 is inherited byte-for-byte from a verified immutable image; only its already-wired
