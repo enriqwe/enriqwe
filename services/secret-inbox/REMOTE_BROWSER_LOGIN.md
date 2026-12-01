@@ -137,6 +137,14 @@ returns passwords or codes.
 
 ## Current release boundary
 
+The merged browser-login source is not an active production feature. The versioned
+overlay must also publish `templates/secret_inbox.html` and `inbox_static/intake.css`
+and `intake.js` beside `secret_inbox_web.py`; the former module-only recipe did not
+include them. The packaging follow-up corrects the exact COPY/context allowlists
+without changing the pinned base or runtime. Activation still requires publishing
+that correction, a separately approved web deployment, and the controlled receiver
+cutover above. No image build, deployment or production change is part of that PR.
+
 Read-only production checks during this work found Fly `enriqwe-hub` v38 and a
 running `HermesSharedInboxReceiver` without `--enable-browser-logins`. An anonymous
 HTTPS request to `/secrets/` redirects to the HTTPS login page, not an available
