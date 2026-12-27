@@ -19,6 +19,8 @@ def post(token, action, payload=None):
     try:
         conn.request("POST", "/family-notes/audio/" + action, body, headers)
         res = conn.getresponse()
+        if 500 <= res.status < 600:
+            raise http.client.HTTPException("Transient server response")
         if res.status == 204:
             return None
         if action != "claim" or res.status != 200:
@@ -47,9 +49,15 @@ class InvalidAudio(Exception):
     pass
 
 
-def decode(data):
+def audio_modules():
     import av
     import numpy as np
+
+    return av, np
+
+
+def decode(data):
+    av, np = audio_modules()
 
     av.logging.set_level(av.logging.PANIC)
     # Never allow playlists, nested URLs, or external media references.
@@ -87,13 +95,15 @@ def decode(data):
 
 
 def consume(token):
+    audio_modules()
+    transcriber = model()
     job = post(token, "claim")
     if not job:
         return False
     lease, audio = job
     try:
         samples = decode(audio)
-        segments, _ = model().transcribe(
+        segments, _ = transcriber.transcribe(
             samples, language="es", task="transcribe", vad_filter=True
         )
         text = "".join(s.text for s in segments).strip()

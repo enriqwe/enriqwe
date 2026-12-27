@@ -44,7 +44,7 @@ article{margin-top:12px}article p{white-space:pre-wrap;overflow-wrap:anywhere;ma
     <div class="voice">
       <button id="record" type="button">Grabar audio</button>
       <label>O adjuntar audio<input id="file" type="file" accept="audio/webm,audio/mp4,audio/mpeg,audio/ogg,audio/wav,.m4a,.wav,.mp3,.ogg,.webm"></label>
-      <small>Hasta 5 minutos y 12 MiB. El audio se conserva en el diario compartido. Puedes dejar la entrada en blanco si adjuntas audio.</small>
+      <small>Hasta 5 minutos y 12 MiB. El audio se elimina tras una transcripción correcta; si falla, queda adjunto. Puedes dejar la entrada en blanco si adjuntas audio.</small>
       <div id="voiceStatus" role="status"></div>
       <button id="clear" type="button" hidden>Quitar audio</button>
     </div>
@@ -58,8 +58,10 @@ article{margin-top:12px}article p{white-space:pre-wrap;overflow-wrap:anywhere;ma
   {% for entry in entries %}
     <article><strong>{{ entry.author }}</strong> · <time>{{ entry.occurred_on }}</time>
       <p>{{ entry.body }}</p>
-      {% if entry.audio %}
-        <span>{{ {'pending':'Pendiente','processing':'Transcribiendo','done':'Transcrito','error':'Error de transcripción. Se conserva el audio.'}[entry.status] }}</span>
+      {% if entry.status == 'done' %}
+        <span>Transcrito; audio eliminado</span>
+      {% elif entry.audio %}
+        <span>{{ {'pending':'Pendiente','processing':'Transcribiendo','error':'Error de transcripción. Se conserva el audio.'}[entry.status] }}</span>
         <a href="{{ entry.audio }}">Descargar audio</a>
       {% endif %}
     </article>
@@ -174,9 +176,13 @@ form.addEventListener('submit', async event => {
       day.textContent = entry.occurred_on;
       text.textContent = entry.body;
       article.append(author, ' · ', day, text);
-      if (entry.audio) {
+      if (entry.status === 'done') {
         const state = document.createElement('span');
-        state.textContent = {pending:'Pendiente',processing:'Transcribiendo',done:'Transcrito',error:'Error de transcripción. Se conserva el audio.'}[entry.status];
+        state.textContent = 'Transcrito; audio eliminado';
+        article.append(state);
+      } else if (entry.audio) {
+        const state = document.createElement('span');
+        state.textContent = {pending:'Pendiente',processing:'Transcribiendo',error:'Error de transcripción. Se conserva el audio.'}[entry.status];
         const link = document.createElement('a');
         link.href = entry.audio;
         link.textContent = 'Descargar audio';

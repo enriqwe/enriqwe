@@ -13,6 +13,68 @@ from test_audio import CLAIM, EXPORT, FINISH, local_portal, upload
 pytest_plugins = ["test_audio"]
 
 
+def test_model_readiness_is_checked_before_claim(client, app, worker, monkeypatch):
+    import family_notes as journal
+    import voice_worker as w
+
+    upload(client)
+    calls = []
+
+    def exchange(token, action, payload=None):
+        calls.append(action)
+        bot = app.test_client()
+        if action == "claim":
+            job = bot.post(CLAIM, headers=worker)
+            return job.headers["X-Lease"], job.data
+        response = bot.post(FINISH, headers=worker, json=payload)
+        assert response.status_code == 204
+
+    def unavailable():
+        raise RuntimeError("model unavailable")
+
+    monkeypatch.setattr(w, "post", exchange)
+    monkeypatch.setattr(w, "audio_modules", lambda: None, raising=False)
+    monkeypatch.setattr(w, "model", unavailable)
+    with pytest.raises(RuntimeError, match="model unavailable"):
+        w.consume(worker["Authorization"][7:])
+
+    assert calls == []
+    with journal.database() as db:
+        row = db.execute("SELECT status,attempts FROM voice").fetchone()
+    assert tuple(row) == ("pending", 0)
+
+
+def test_decoder_readiness_is_checked_before_claim(client, app, worker, monkeypatch):
+    import family_notes as journal
+    import voice_worker as w
+
+    upload(client)
+    calls = []
+
+    def exchange(token, action, payload=None):
+        calls.append(action)
+        bot = app.test_client()
+        if action == "claim":
+            job = bot.post(CLAIM, headers=worker)
+            return job.headers["X-Lease"], job.data
+        response = bot.post(FINISH, headers=worker, json=payload)
+        assert response.status_code == 204
+
+    def unavailable():
+        raise RuntimeError("decoder unavailable")
+
+    monkeypatch.setattr(w, "post", exchange)
+    monkeypatch.setattr(w, "audio_modules", unavailable)
+    monkeypatch.setattr(w, "model", lambda: None)
+    with pytest.raises(RuntimeError, match="decoder unavailable"):
+        w.consume(worker["Authorization"][7:])
+
+    assert calls == []
+    with journal.database() as db:
+        row = db.execute("SELECT status,attempts FROM voice").fetchone()
+    assert tuple(row) == ("pending", 0)
+
+
 @pytest.mark.skipif(
     os.getenv("VOICE_SMOKE") != "1",
     reason="needs cached Whisper small and Spanish SAPI",
@@ -81,10 +143,11 @@ def test_offline(client, app, worker, monkeypatch, capsys):
             pass
 
     monkeypatch.setattr(w.http.client, "HTTPSConnection", Local)
+    audio_path = client.get(EXPORT).json[0]["audio"]
     w.main(once=True)
     (row,) = client.get(EXPORT).json
     assert row["status"] == "done" and "prueba" in row["body"].lower()
-    assert client.get(row["audio"]).data == audio
+    assert "audio" not in row and client.get(audio_path).status_code == 404
     assert (
         row["author"] == "Gabi" and "prueba" in client.get("/family-notes").text.lower()
     )
@@ -134,6 +197,7 @@ def test_lost_receipt(client, worker, monkeypatch):
             raise TimeoutError()
 
     monkeypatch.setattr(w, "post", post)
+    monkeypatch.setattr(w, "audio_modules", lambda: None)
     monkeypatch.setattr(w, "decode", lambda data: None)
     monkeypatch.setattr(
         w,
@@ -146,3 +210,64 @@ def test_lost_receipt(client, worker, monkeypatch):
     assert w.consume(worker["Authorization"][7:])
     assert calls == ["claim", "finish", "finish"]
     assert client.get(EXPORT).json[0]["body"] == "x\n\nvoz"
+
+
+def test_transient_finish_response_is_retried_with_same_result(monkeypatch):
+    import voice_worker as w
+
+    lease = "a" * 64
+    requests = []
+    finishes = 0
+
+    class Response:
+        def __init__(self, status, body=b"", headers=None):
+            self.status = status
+            self.body = body
+            self.headers = headers or {}
+
+        def getheader(self, name, default=None):
+            return self.headers.get(name, default)
+
+        def read(self, size=-1):
+            return self.body if size < 0 else self.body[:size]
+
+    class Connection:
+        def __init__(self, host, timeout):
+            self.response = None
+
+        def request(self, method, path, body, headers):
+            nonlocal finishes
+            requests.append((method, path, body, headers))
+            if path.endswith("/claim"):
+                self.response = Response(
+                    200, b"synthetic-audio", {"X-Lease": lease}
+                )
+            else:
+                finishes += 1
+                self.response = Response(503 if finishes == 1 else 204)
+
+        def getresponse(self):
+            return self.response
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(w.http.client, "HTTPSConnection", Connection)
+    monkeypatch.setattr(w, "audio_modules", lambda: None)
+    monkeypatch.setattr(w, "decode", lambda data: None)
+    monkeypatch.setattr(
+        w,
+        "model",
+        lambda: SimpleNamespace(
+            transcribe=lambda *a, **kw: ([SimpleNamespace(text="voz")], None)
+        ),
+    )
+    monkeypatch.setattr(w.time, "sleep", lambda _: None)
+
+    assert w.consume("token")
+    assert [request[1].rsplit("/", 1)[1] for request in requests] == [
+        "claim",
+        "finish",
+        "finish",
+    ]
+    assert requests[1][2] == requests[2][2]

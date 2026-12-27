@@ -1,6 +1,7 @@
 import hashlib
 import io
 import secrets
+import sqlite3
 import wave
 
 import pytest
@@ -70,6 +71,12 @@ def test_private_upload(tmp_path, monkeypatch):
     assert c.get(path).data == wav()
 
 
+def test_accepts_audio_only_webm_with_video_mime(client):
+    webm = bytes.fromhex("1a45dfa3") + bytes(4) + b"webm" + bytes(24)
+    response = upload(client, data=webm, mime="video/webm")
+    assert response.status_code == 201
+
+
 @pytest.fixture
 def worker(monkeypatch):
     token = secrets.token_hex(32)
@@ -90,6 +97,7 @@ def test_lease(client, app, worker, monkeypatch):
     import family_notes as journal
 
     upload(client)
+    audio_path = client.get(EXPORT).json[0]["audio"]
     bot = app.test_client()
     assert client.post(CLAIM).status_code == 403
     assert bot.post(CLAIM, headers={"Authorization": "Bearer wrong"}).status_code == 403
@@ -117,13 +125,50 @@ def test_lease(client, app, worker, monkeypatch):
     assert finish() == 409
     (record,) = client.get(EXPORT).json
     assert record["status"] == "done" and record["body"] == "x\n\nhola"
+    assert "audio" not in record
+    assert client.get(audio_path).status_code == 404
+    with journal.database() as db:
+        assert db.execute("PRAGMA secure_delete").fetchone()[0] == 1
     assert claim().status_code == 204
-    assert client.get(record["audio"]).data == wav()
     monkeypatch.setattr(journal, "QUOTA", len(wav()))
-    assert upload(client, key="b" * 32).status_code == 507
-    assert len(client.get(EXPORT).json) == 1
+    assert upload(client, key="b" * 32).status_code == 201
+    assert len(client.get(EXPORT).json) == 2
     monkeypatch.delenv("JOURNAL_WORKER_SHA256")
     assert claim().status_code == 403
+
+
+def test_transcript_write_failure_keeps_audio(client, app, worker):
+    import family_notes as journal
+
+    upload(client)
+    audio_path = client.get(EXPORT).json[0]["audio"]
+    bot = app.test_client()
+    job = bot.post(CLAIM, headers=worker)
+    with journal.database() as db:
+        db.execute(
+            """CREATE TRIGGER reject_transcript BEFORE UPDATE OF body ON notes
+               BEGIN SELECT RAISE(ABORT, 'transcript write blocked'); END"""
+        )
+
+    with pytest.raises(sqlite3.IntegrityError, match="transcript write blocked"):
+        bot.post(
+            FINISH,
+            headers=worker,
+            json={"lease": job.headers["X-Lease"], "text": "hola"},
+        )
+
+    (record,) = client.get(EXPORT).json
+    assert record["body"] == "x" and record["status"] == "processing"
+    assert record["audio"] == audio_path and client.get(audio_path).data == wav()
+    with journal.database() as db:
+        size = db.execute("SELECT length(audio) FROM voice").fetchone()[0]
+    assert size == len(wav())
+
+
+def test_audio_id_above_sqlite_integer_range_returns_404(client):
+    upload(client)
+    response = client.get(f"{AUDIO}/{2**63}")
+    assert response.status_code == 404
 
 
 def test_retry_limit(client, worker):
@@ -202,7 +247,13 @@ def test_voice_ui(client, width, worker):
         page.reload()
         assert page.locator("article p").text_content() == "<b>voz</b>"
         assert page.locator("article b").count() == 0
-        page.get_by_text("Transcrito", exact=True).wait_for()
+        page.get_by_text("Transcrito; audio eliminado", exact=True).wait_for()
+        assert page.get_by_text("Descargar audio", exact=True).count() == 0
+        page.locator("fieldset label").last.click()
+        page.locator("textarea").fill("Nota de seguimiento")
+        page.get_by_role("button", name="Guardar entrada").click()
+        page.get_by_text("Nota de seguimiento", exact=True).wait_for()
+        assert page.get_by_text("Transcrito; audio eliminado", exact=True).count() == 1
         page.locator("fieldset label").last.click()
         page.evaluate(
             "() => { navigator.mediaDevices.getUserMedia = async () => { throw new Error('denied'); }; }"
@@ -229,7 +280,7 @@ def test_voice_ui(client, width, worker):
         page.get_by_text("Audio listo", exact=False).wait_for()
         save.click()
         page.get_by_text("Pendiente", exact=True).wait_for()
-        assert len(client.get(EXPORT).json) == 2
+        assert len(client.get(EXPORT).json) == 3
         assert (
             page.evaluate("document.documentElement.scrollWidth") == width
             and not errors

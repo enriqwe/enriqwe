@@ -154,7 +154,9 @@ def queue_smoke():
         .status_code
         == 204
     )
-    assert c.get(url + "/export.json").json[-1]["body"] == "prueba"
+    entry = c.get(url + "/export.json").json[-1]
+    assert entry["body"] == "prueba" and "audio" not in entry
+    assert c.get(path).status_code == 404
     return path
 
 

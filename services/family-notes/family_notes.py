@@ -37,6 +37,7 @@ def database():
     with closing(sqlite3.connect(path, timeout=15)) as conn, conn:
         path.chmod(0o600)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA secure_delete=ON")
         conn.execute("""CREATE TABLE IF NOT EXISTS notes (
             id INTEGER PRIMARY KEY, author TEXT NOT NULL, occurred_on TEXT NOT NULL,
             body TEXT NOT NULL, created_at TEXT NOT NULL)""")
@@ -51,7 +52,8 @@ def database():
 def latest(conn, export=False):
     order = "ASC" if export else "DESC LIMIT 20"
     rows = conn.execute(
-        """SELECT author, occurred_on, body, created_at, note, status
+        """SELECT author, occurred_on, body, created_at, note, status,
+                  length(voice.audio) AS audio_size
         FROM notes LEFT JOIN voice ON notes.id=voice.note ORDER BY notes.id """
         + order
     )
@@ -59,14 +61,16 @@ def latest(conn, export=False):
     for row in rows:
         item = dict(row)
         note = item.pop("note")
+        audio_size = item.pop("audio_size", 0)
         if note is None:
             item.pop("status")
-        else:
+        elif audio_size:
             item["audio"] = f"/family-notes/audio/{note}"
         result.append(item)
     return result
 
 
+MAX_SQLITE_INTEGER = (1 << 63) - 1
 MAX_AUDIO = 12 * 1024**2
 QUOTA = 128 * 1024**2
 
@@ -81,7 +85,7 @@ def audio_type(data, mime):
     ):
         return "wav"
     if (
-        mime == "audio/webm"
+        mime in ("audio/webm", "video/webm")
         and data.startswith(bytes.fromhex("1a45dfa3"))
         and b"webm" in data[:128]
     ):
@@ -230,11 +234,13 @@ def register(app, auth, require_access):
         require_access("family-notes")
         if request.method == "OPTIONS":
             return "", 204
+        if note > MAX_SQLITE_INTEGER:
+            abort(404)
         with database() as conn:
             row = conn.execute(
                 "SELECT audio,ext FROM voice WHERE note=?", (note,)
             ).fetchone()
-        if not row:
+        if not row or not row[0]:
             abort(404)
         result = make_response(row[0])
         result.content_type = "application/octet-stream"
@@ -320,8 +326,9 @@ def register(app, auth, require_access):
             elif data["error"] == "retry" and row["attempts"] < 3:
                 status = "pending"
             conn.execute(
-                "UPDATE voice SET status=?,expires=?,receipt=? WHERE note=?",
-                (status, now + 60, digest, row["note"]),
+                """UPDATE voice SET status=?,expires=?,receipt=?,
+                          audio=CASE WHEN ?='done' THEN X'' ELSE audio END WHERE note=?""",
+                (status, now + 60, digest, status, row["note"]),
             )
         return "", 204
 
