@@ -6,6 +6,22 @@ Desde Inicio, abre **Diario** (`/family-notes`). Selecciona quién escribe, ajus
 
 Los dos botones indican autoría, no sustituyen al inicio de sesión. Los administradores conservan acceso completo. Para dar acceso a otra cuenta existente, abre **Permisos** (`/permissions`), marca **Diario** (`family-notes`) para esa cuenta y guarda sin cambiar sus demás permisos. El diario no crea ni modifica cuentas ni asigna roles o permisos automáticamente; los reinicios respetan las concesiones y revocaciones manuales. La base SQLite queda en una carpeta privada con permisos restringidos bajo `/data/enriqwe-state/family-notes/family-notes.sqlite3`.
 
+## Audio asíncrono
+
+En la misma página, **Grabar audio → Parar** o selecciona un archivo. Añade texto si quieres y pulsa **Guardar entrada**. Espera la confirmación de subida; después puedes cerrar la web. Al volver o recargar verás Pendiente, Transcribiendo, Transcrito o Error. La transcripción se añade al final del texto de esa entrada, no crea otra. Si el MiniPC está apagado, la cola espera. La grabación necesita HTTPS y permiso de micrófono. No se usa reconocimiento del navegador.
+
+- `POST /family-notes/audio` requiere la sesión, permiso y CSRF del diario. Guarda en una transacción la nota y su adjunto original en la tabla adicional `voice` de la misma SQLite privada del volumen Fly. No modifica filas de cuentas o permisos. Una clave por selección permite repetir la misma subida tras un fallo de confirmación, no deduplica selecciones nuevas.
+- Máximo 12 MiB por audio y 128 MiB de adjuntos en total, con reserva de espacio libre. WAV, WebM, M4A, Ogg o MP3: validación inicial de MIME y firma, decodificación completa en el MiniPC. Solo una pista de audio, sin vídeo, máximo 5 minutos para transcribir. Si no se puede transcribir, el adjunto sigue disponible. El original se conserva sin caducidad; al alcanzar la cuota se rechazan nuevas subidas, no se borran las anteriores. No hay purga automática ni botón de borrado. Verificar capacidad y política de copias antes de publicar.
+- Los usuarios con acceso al diario compartido pueden descargar los originales. El JSON incluye el estado y la ruta protegida del adjunto, no el binario. No hay cifrado extremo a extremo: el portal ve audio y texto. Flask puede usar temporales de petición que se cierran al terminar. No habilitar trazas de cuerpos, cabeceras o variables de entorno. El transcriptor opera en memoria sin crear archivos de audio.
+
+### Activación posterior (no automática)
+
+Confirmar antes de activar que `https://enriqwe.es` sirve el portal correcto sin redirecciones, que admite el tamaño configurado y que se acepta el impacto del tráfico y los despertares de Fly. El proceso consulta por HTTPS saliente cada 120 segundos en reposo; puede impedir el autoapagado. No requiere abrir puertos, VPN ni una API de STT externa.
+
+1. Generar mediante un gestor seguro un secreto exclusivo de 32 bytes aleatorios, codificado como 64 caracteres hexadecimales minúsculos. Inyectarlo solo en el proceso local como `JOURNAL_WORKER_TOKEN`; configurar en el servidor solo `JOURNAL_WORKER_SHA256` (SHA-256 hexadecimal del texto ASCII de esos 64 caracteres). No usar contraseñas de usuarios, argumentos CLI ni ficheros versionados. Sin hash válido el consumo se rechaza. Rotar el par si se sospecha exposición.
+2. En el MiniPC, con el modelo multilingüe `small` ya en caché, faster-whisper 1.2.1, CTranslate2 4.8.3 y PyAV 18.1.0, ejecutar `python -B voice_worker.py` bajo una cuenta restringida y supervisada. `--once` consulta una vez. No se incluye en la imagen del portal. Solo recibe el audio reclamado y un identificador de reserva; no recibe sesión, autor, texto ni acceso al historial. No sigue redirecciones. Decodifica localmente y transcribe en español, CPU INT8, sin descargas ni alternativa en nube.
+3. `POST /family-notes/audio/claim` reserva en exclusiva durante 15 minutos. `POST /family-notes/audio/finish` acepta únicamente el resultado de esa reserva; repetir el mismo envío no duplica texto. Hay hasta tres intentos por trabajo, con espera de un minuto tras un fallo transitorio; las reservas vencidas se recuperan al consultar. Verificar con audio sintético y asignación manual antes de usar datos reales.
+
 ## Verificación local
 
 Usar este directorio como contexto, no la raíz del repositorio. El overlay añade el módulo y su plantilla, e integra el acceso en el portal. Verifica los hashes fijados de `dashboard_server.py` y `auth_core.py`, y exige que cada ancla aparezca exactamente una vez. El arranque no crea ni modifica cuentas, no concede permisos automáticamente y conserva los roles persistidos; el comando de inicio se mantiene. Se requiere acceso local a la imagen base fijada en el Dockerfile.
@@ -18,6 +34,8 @@ docker run --network none --read-only --tmpfs /tmp --tmpfs /data -e DASHBOARD_AU
 La prueba de contenedor usa sistemas de archivos temporales sin montajes del host. Comprueba el panel, los permisos y las escrituras simultáneas. No ejecutes el script directamente en el host.
 
 Para pytest, usa un entorno aislado con Flask 3.1.3, tzdata, pytest, Playwright y Chromium. Define `PORTAL_SOURCE` como la carpeta de extracción local de `dashboard_server.py` y `auth_core.py` de la imagen base verificada, fuera del repositorio. Si el navegador no está en la ubicación predeterminada de Playwright, define `CHROMIUM` con la ruta del ejecutable. Ejecuta `python -B -m pytest -p no:cacheprovider -q test_notes.py`. Las pruebas usan bases temporales y conectan Chromium al cliente Flask sin exponer un servidor.
+
+Para incluir el audio, ejecutar `python -B -m pytest -p no:cacheprovider -q test_notes.py test_audio.py test_voice_local.py`. Con `VOICE_SMOKE=1` en Windows y las dependencias locales del transcriptor, las pruebas también sintetizan voz española con SAPI en memoria, suben desde Chromium al cliente Flask aislado y ejecutan el consumidor real con transporte HTTPS sustituido por ese cliente. Se bloquean y cuentan los intentos Python de conexión y resolución. No verifica la red real, TLS de producción ni un micrófono físico.
 
 ## Publicación
 

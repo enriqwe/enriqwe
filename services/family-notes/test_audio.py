@@ -1,0 +1,237 @@
+import hashlib
+import io
+import secrets
+import wave
+
+import pytest
+
+from test_notes import EXPORT, URL, VALID, csrf_from, portal
+
+pytest_plugins = ["test_notes"]
+
+AUDIO = URL + "/audio"
+CLAIM = AUDIO + "/claim"
+FINISH = AUDIO + "/finish"
+
+
+def wav():
+    out = io.BytesIO()
+    with wave.open(out, "wb") as w:
+        w.setparams((1, 2, 16000, 0, "NONE", ""))
+        w.writeframes(bytes(32000))
+    return out.getvalue()
+
+
+def upload(c, data=None, mime="audio/wav", key="a" * 32, csrf=None, **changes):
+    if csrf is None:
+        csrf = csrf_from(c.get(URL))
+    fields = dict(VALID, **changes)
+    fields.update(
+        audio=(io.BytesIO(wav() if data is None else data), "original", mime), key=key
+    )
+    return c.post(AUDIO, data=fields, headers={"X-CSRF-Token": csrf})
+
+
+def test_private_upload(tmp_path, monkeypatch):
+    scope, auth, boot = portal(tmp_path, monkeypatch)
+    boot()
+    web = scope["app"]
+    web.config.update(TESTING=True, SECRET_KEY=secrets.token_bytes(32))
+    web.add_url_rule("/login", "login", lambda: "")
+    c = web.test_client()
+    assert upload(c, csrf="x").status_code == 302
+    with c.session_transaction() as state:
+        state["user_email"] = "member"
+    assert upload(c, csrf="x").status_code == 403
+    auth.set_permissions("member", ["family-notes"])
+    assert upload(c, csrf="x").status_code == 403
+    for data, mime, status in [
+        (b"bad", "audio/wav", 415),
+        (wav(), "text/plain", 415),
+        (wav() + bytes(12 * 1024**2), "audio/wav", 413),
+    ]:
+        assert upload(c, data, mime).status_code == status
+    assert c.get(EXPORT).json == []
+    for _ in range(2):
+        r = upload(c, author="Gabi", body="")
+        assert r.status_code == 201 and r.cache_control.no_store
+        assert r.json["entries"][0]["status"] == "pending"
+    assert upload(c, body="different").status_code == 409
+    (record,) = c.get(EXPORT).json
+    path = record["audio"]
+    assert record["author"] == "Gabi" and path.startswith(AUDIO + "/")
+    res = c.get(path)
+    assert res.data == wav() and res.cache_control.no_store
+    assert res.headers["Content-Disposition"].startswith("attachment")
+    auth.set_permissions("member", [])
+    assert c.get(path).status_code == upload(c, csrf="x").status_code == 403
+    with c.session_transaction() as state:
+        state["user_email"] = "owner"
+    assert c.get(path).data == wav()
+
+
+@pytest.fixture
+def worker(monkeypatch):
+    token = secrets.token_hex(32)
+    monkeypatch.setenv(
+        "JOURNAL_WORKER_SHA256", hashlib.sha256(token.encode()).hexdigest()
+    )
+    return {"Authorization": "Bearer " + token}
+
+
+def expire():
+    import family_notes as journal
+
+    with journal.database() as db:
+        db.execute("UPDATE voice SET expires=0")
+
+
+def test_lease(client, app, worker, monkeypatch):
+    import family_notes as journal
+
+    upload(client)
+    bot = app.test_client()
+    assert client.post(CLAIM).status_code == 403
+    assert bot.post(CLAIM, headers={"Authorization": "Bearer wrong"}).status_code == 403
+    assert bot.get(EXPORT, headers=worker).status_code == 302
+
+    def claim():
+        return bot.post(CLAIM, headers=worker)
+
+    job = claim()
+    assert job.data == wav() and job.cache_control.no_store
+    assert claim().status_code == 204
+    params = {"lease": job.headers["X-Lease"], "text": "hola"}
+
+    def finish():
+        return bot.post(FINISH, headers=worker, json=params).status_code
+
+    assert bot.post(FINISH, json=params).status_code == 403
+    expire()
+    assert finish() == 409
+    retry = claim()
+    assert retry.data == wav() and finish() == 409
+    params["lease"] = retry.headers["X-Lease"]
+    assert finish() == finish() == 204
+    params["text"] = "different"
+    assert finish() == 409
+    (record,) = client.get(EXPORT).json
+    assert record["status"] == "done" and record["body"] == "x\n\nhola"
+    assert claim().status_code == 204
+    assert client.get(record["audio"]).data == wav()
+    monkeypatch.setattr(journal, "QUOTA", len(wav()))
+    assert upload(client, key="b" * 32).status_code == 507
+    assert len(client.get(EXPORT).json) == 1
+    monkeypatch.delenv("JOURNAL_WORKER_SHA256")
+    assert claim().status_code == 403
+
+
+def test_retry_limit(client, worker):
+    upload(client)
+    for i in range(3):
+        job = client.post(CLAIM, headers=worker)
+        assert job.status_code == 200
+        if i == 0:
+            params = {"lease": job.headers["X-Lease"], "error": "retry"}
+            assert client.post(FINISH, headers=worker, json=params).status_code == 204
+            assert client.post(CLAIM, headers=worker).status_code == 204
+        expire()
+    assert client.post(CLAIM, headers=worker).status_code == 204
+    (row,) = client.get(EXPORT).json
+    assert row["status"] == "error" and row["body"] == "x"
+    assert client.get(row["audio"]).data == wav()
+
+
+def local_portal(client):
+    def serve(route):
+        req = route.request
+        assert req.url.startswith("http://localhost/family-notes")
+        res = client.open(
+            req.url.removeprefix("http://localhost"),
+            method=req.method,
+            data=req.post_data_buffer,
+            content_type=req.headers.get("content-type"),
+            headers={"X-CSRF-Token": req.headers.get("x-csrf-token", "")},
+        )
+        route.fulfill(
+            status=res.status_code, content_type=res.content_type, body=res.data
+        )
+
+    return serve
+
+
+@pytest.mark.parametrize("width", [360, 1280])
+def test_voice_ui(client, width, worker):
+    import os
+
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(
+            executable_path=os.getenv("CHROMIUM"),
+            args=["--use-fake-device-for-media-stream"],
+        )
+        page = browser.new_page(
+            viewport={"width": width, "height": 780},
+            permissions=["microphone"],
+            is_mobile=width < 500,
+        )
+        page.set_default_timeout(4000)
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.route("**/*", local_portal(client))
+        page.goto("http://localhost" + URL)
+        page.locator("fieldset label").last.click()
+        assert page.locator("input[type=file]").count() == 1
+        page.locator("input[type=file]").set_input_files(
+            {"name": "voz.wav", "mimeType": "audio/wav", "buffer": wav()}
+        )
+        save = page.get_by_role("button", name="Guardar entrada")
+        save.click()
+        page.get_by_text("Pendiente", exact=True).wait_for()
+        job = client.post(CLAIM, headers=worker)
+        assert job.data == wav()
+        assert (
+            client.post(
+                FINISH,
+                headers=worker,
+                json={"lease": job.headers["X-Lease"], "text": "<b>voz</b>"},
+            ).status_code
+            == 204
+        )
+        page.reload()
+        assert page.locator("article p").text_content() == "<b>voz</b>"
+        assert page.locator("article b").count() == 0
+        page.get_by_text("Transcrito", exact=True).wait_for()
+        page.locator("fieldset label").last.click()
+        page.evaluate(
+            "() => { navigator.mediaDevices.getUserMedia = async () => { throw new Error('denied'); }; }"
+        )
+        start = page.get_by_role("button", name="Grabar audio")
+        start.click()
+        page.get_by_text("Revisa los permisos", exact=False).wait_for()
+        page.evaluate("""() => {
+          navigator.mediaDevices.getUserMedia = async () => {
+            const ctx = new AudioContext();
+            const oscillator = ctx.createOscillator();
+            const target = ctx.createMediaStreamDestination();
+            oscillator.connect(target); oscillator.start();
+            await ctx.resume();
+            return target.stream;
+          };
+        }""")
+        start.click()
+        stop = page.get_by_role("button", name="Parar")
+        stop.wait_for()
+        assert save.is_disabled()
+        page.wait_for_timeout(650)
+        stop.click()
+        page.get_by_text("Audio listo", exact=False).wait_for()
+        save.click()
+        page.get_by_text("Pendiente", exact=True).wait_for()
+        assert len(client.get(EXPORT).json) == 2
+        assert (
+            page.evaluate("document.documentElement.scrollWidth") == width
+            and not errors
+        )
+        browser.close()

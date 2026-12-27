@@ -386,7 +386,7 @@ def test_mobile(client, width):
         page.locator("[type=date]").fill("2024-01-02")
         body = "ñ\n" + "x" * 700
         page.locator("textarea").fill(body)
-        page.locator("button").click()
+        page.get_by_role("button", name="Guardar entrada").click()
         page.get_by_text("Entrada guardada.").wait_for()
         assert page.locator("article p").text_content() == body
         assert page.evaluate("document.documentElement.scrollWidth") == width
@@ -494,7 +494,7 @@ def test_server_snapshot(client, app, draft):
         page.locator("textarea").fill("same")
         text = "<b>0</b>"
         assert submit(other, dict(VALID, body=text)).status_code == 201
-        page.locator("button").click()
+        page.get_by_role("button", name="Guardar entrada").click()
         page.get_by_text("Los cambios posteriores", exact=False).wait_for()
         expected = ["same", text] + [str(i) for i in range(19, 1, -1)]
         assert page.locator("textarea").input_value() == draft

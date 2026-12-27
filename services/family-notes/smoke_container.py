@@ -105,6 +105,62 @@ assert sorted(int(row["body"]) for row in rows) == list(range(80))
 assert expected.is_file() and expected.stat().st_size > 0
 assert stat.S_IMODE(expected.parent.stat().st_mode) == 0o700
 assert stat.S_IMODE(expected.stat().st_mode) == 0o600
+
+
+def queue_smoke():
+    import hashlib
+    import io
+    import wave
+
+    content = io.BytesIO()
+    with wave.open(content, "wb") as w:
+        w.setparams((1, 2, 16000, 0, "NONE", ""))
+        w.writeframes(bytes(600000))
+    raw = content.getvalue()
+    headers = {"X-CSRF-Token": journal.csrf_token(d.app, member)}
+    response = c.post(
+        url + "/audio",
+        data={
+            "author": journal.AUTHORS[1],
+            "occurred_on": "2024-01-01",
+            "body": "",
+            "key": secrets.token_hex(16),
+            "audio": (io.BytesIO(raw), "x.wav", "audio/wav"),
+        },
+        headers=headers,
+    )
+    assert response.status_code == 201
+    path = response.json["entries"][0]["audio"]
+    assert c.get(path).data == raw
+    token = secrets.token_hex(32)
+    os.environ["JOURNAL_WORKER_SHA256"] = hashlib.sha256(token.encode()).hexdigest()
+    auth = {"Authorization": "Bearer " + token}
+
+    def claim(_):
+        return d.app.test_client().post(url + "/audio/claim", headers=auth)
+
+    with cf.ThreadPoolExecutor(4) as threads:
+        jobs = list(threads.map(claim, range(4)))
+    assert sorted(j.status_code for j in jobs) == [200, 204, 204, 204]
+    job = next(j for j in jobs if j.status_code == 200)
+    assert job.data == raw
+    assert (
+        d.app.test_client()
+        .post(
+            url + "/audio/finish",
+            headers=auth,
+            json={"lease": job.headers["X-Lease"], "text": "prueba"},
+        )
+        .status_code
+        == 204
+    )
+    assert c.get(url + "/export.json").json[-1]["body"] == "prueba"
+    return path
+
+
+attachment = queue_smoke()
 assign(["palabrotas"])
+assert c.get(attachment).status_code == 403
+print("attachment + exclusive claim + result + revocation OK")
 assert c.get(url).status_code == 403 and c.get(url + "/export.json").status_code == 403
 print("fixed tmpfs path + 2x4 writes + export 80/80 + revocation OK")
