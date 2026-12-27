@@ -1,70 +1,41 @@
-"""Build-time only: refuse any portal source other than the verified base."""
+"""Build-time only: verify the current production portal without mutating it."""
 
+import ast
 from hashlib import sha256
 from pathlib import Path
 
-EXPECTED = "de246c48a628c274a48f2e0024f2fbaf38b1e00a956e35b2f13416a75b9a738a"
-TILE = """            {
-                "key": "family-notes",
-                "name": "Diario",
-                "description": "Escribir y consultar entradas privadas.",
-                "url": "/family-notes",
-                "accent": "#137063",
-                "icon": "📓",
-            },
-"""
-
-
-AUTH_EXPECTED = "b9d09805b652a0030fa7afcf989c8509f842092ba45c480a9a5fbf94abec9938"
-AUTH_PATCHES = (
-    (
-        "            for email in ADMIN_EMAILS:\n                conn.execute(\"UPDATE users SET role = 'admin' WHERE email = ?\", (email,))\n",
-        "            # Preserve stored account roles during portal startup.\n",
-    ),
-)
-CARD = '            {\n                "key": "palabrotas",'
-START = "\nensure_seed_users()\n"
-PATCHES = (
-    (CARD, TILE + CARD),
-    # Keep account changes in the existing administration UI, not startup.
-    (
-        START,
-        "\nimport family_notes\nfamily_notes.register(app, auth, require_access)\n",
-    ),
-)
+EXPECTED = "0e29a56dd8338171b31a7b387b8079a799369065b7478b726e650aff08eac783"
+AUTH_EXPECTED = "78674eb329ffc2b362f7bb0f94b589a829d01aa088edf37fc40529c03e42449e"
+TILE = '"key": "family-notes"'
+IMPORT = "import family_notes"
+REGISTER = "family_notes.register(app, auth, require_access)"
 
 
 def transform_auth(raw: bytes) -> bytes:
     if sha256(raw).hexdigest() != AUTH_EXPECTED:
         raise ValueError("Unexpected auth source")
-    text = raw.decode()
-    for anchor, replacement in AUTH_PATCHES:
-        if text.count(anchor) != 1:
-            raise ValueError("Missing or ambiguous auth patch anchor")
-        text = text.replace(anchor, replacement, 1)
-    compile(text, "auth_core.py", "exec")
-    return text.encode()
+    return raw
 
 
 def transform(raw: bytes, auth: bytes) -> bytes:
     if sha256(raw).hexdigest() != EXPECTED:
         raise ValueError("Unexpected dashboard source")
     transform_auth(auth)
-    text = raw.decode()
-    for anchor, replacement in PATCHES:
-        if text.count(anchor) != 1:
-            raise ValueError("Missing or ambiguous patch anchor")
-        text = text.replace(anchor, replacement, 1)
-    compile(text, "dashboard_server.py", "exec")
-    return text.encode()
+    text = raw.decode("utf-8")
+    if any(text.count(marker) != 1 for marker in (TILE, IMPORT, REGISTER)):
+        raise ValueError("Unexpected dashboard integration")
+    tree = ast.parse(text)
+    if any(
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "ensure_seed_users"
+        for node in ast.walk(tree)
+    ):
+        raise ValueError("Unexpected startup seed call")
+    return raw
 
 
 if __name__ == "__main__":
     dashboard = Path(__file__).with_name("dashboard_server.py")
     auth_core = dashboard.with_name("auth_core.py")
-    dashboard_source = dashboard.read_bytes()
-    auth_source = auth_core.read_bytes()
-    transformed_dashboard = transform(dashboard_source, auth_source)
-    transformed_auth = transform_auth(auth_source)
-    dashboard.write_bytes(transformed_dashboard)
-    auth_core.write_bytes(transformed_auth)
+    transform(dashboard.read_bytes(), auth_core.read_bytes())

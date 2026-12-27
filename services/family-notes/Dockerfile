@@ -1,4 +1,4 @@
-FROM registry.fly.io/enriqwe-hub@sha256:5e2a6e2ea6bba3908331cecf77f7d86fde132510f0a64b2bd19f4935e978cd7e
+FROM registry.fly.io/enriqwe-hub@sha256:e32699927b2922544777a5ab32aff511e3725203ab81ff24d8748724694a5ebf
 COPY overlay.py /home/flow/.openclaw/workspace/enriqwe/overlay.py
 COPY family_notes.py /home/flow/.openclaw/workspace/enriqwe/family_notes.py
 COPY templates/family_notes.html /home/flow/.openclaw/workspace/enriqwe/templates/family_notes.html

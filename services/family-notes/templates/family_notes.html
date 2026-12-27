@@ -25,6 +25,10 @@ button{border:none;background:#106457;color:white;font-weight:bold;cursor:pointe
 button:disabled{opacity:.7}
 [role=status]{color:#09574a;font-weight:600}[role=status]:empty{display:none}
 article{margin-top:12px}article p{white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0 0}
+[hidden]{display:none!important}
+.voice{display:grid;gap:8px;min-width:0}.voice input{display:block;width:100%;margin-top:8px;min-height:44px;font:inherit}
+.voice button{background:#e5f4ed;color:#094f44}.voice button.live{background:#8c3024;color:white}
+.voice small,article span{color:#37544e}article span{display:block;margin-top:8px}
 </style>
 <main>
   <a href="/">← Inicio</a>
@@ -36,8 +40,15 @@ article{margin-top:12px}article p{white-space:pre-wrap;overflow-wrap:anywhere;ma
       {% endfor %}
     </fieldset>
     <label>Fecha<input type="date" name="occurred_on" value="{{ today }}" required></label>
-    <label>Entrada<textarea name="body" rows="6" required spellcheck="false"></textarea></label>
-    <button>Guardar entrada</button>
+    <label>Entrada<textarea name="body" rows="5" spellcheck="false"></textarea></label>
+    <div class="voice">
+      <button id="record" type="button">Grabar audio</button>
+      <label>O adjuntar audio<input id="file" type="file" accept="audio/webm,audio/mp4,audio/mpeg,audio/ogg,audio/wav,.m4a,.wav,.mp3,.ogg,.webm"></label>
+      <small>Hasta 5 minutos y 12 MiB. El audio se elimina tras una transcripción correcta; si falla, queda adjunto. Puedes dejar la entrada en blanco si adjuntas audio.</small>
+      <div id="voiceStatus" role="status"></div>
+      <button id="clear" type="button" hidden>Quitar audio</button>
+    </div>
+    <button type="submit">Guardar entrada</button>
     <div role="status"></div>
   </form>
   <section>
@@ -47,6 +58,12 @@ article{margin-top:12px}article p{white-space:pre-wrap;overflow-wrap:anywhere;ma
   {% for entry in entries %}
     <article><strong>{{ entry.author }}</strong> · <time>{{ entry.occurred_on }}</time>
       <p>{{ entry.body }}</p>
+      {% if entry.status == 'done' %}
+        <span>Transcrito; audio eliminado</span>
+      {% elif entry.audio %}
+        <span>{{ {'pending':'Pendiente','processing':'Transcribiendo','error':'Error de transcripción. Se conserva el audio.'}[entry.status] }}</span>
+        <a href="{{ entry.audio }}">Descargar audio</a>
+      {% endif %}
     </article>
   {% else %}
     <p>Aún no hay entradas.</p>
@@ -56,23 +73,97 @@ article{margin-top:12px}article p{white-space:pre-wrap;overflow-wrap:anywhere;ma
 </main>
 <script>
 const form = document.querySelector('form');
-const notice = form.querySelector('[role=status]');
-const button = form.querySelector('button');
+const notice = form.querySelector('form > [role=status]');
+const button = form.querySelector('[type=submit]');
 let revision = 0;
 form.addEventListener('input', () => { revision++; notice.textContent = ''; });
+const record = document.querySelector('#record');
+const file = document.querySelector('#file');
+const clearAudio = document.querySelector('#clear');
+const voiceStatus = document.querySelector('#voiceStatus');
+const limit = 12 * 1024 * 1024;
+let audio, recorder, timer, key;
+const supported = !!(navigator.mediaDevices?.getUserMedia && window.MediaRecorder);
+record.hidden = !supported;
+if (!supported) voiceStatus.textContent = 'Este navegador solo permite adjuntar un archivo.';
+function attach(blob) {
+  audio = null;
+  key = null;
+  file.value = '';
+  voiceStatus.textContent = '';
+  if (blob && (!blob.size || blob.size > limit)) {
+    voiceStatus.textContent = 'El audio está vacío o supera los 12 MiB.';
+  } else if (blob) {
+    audio = blob;
+    key = crypto.randomUUID().replaceAll('-', '');
+    voiceStatus.textContent = 'Audio listo. Pulsa Guardar entrada.';
+  }
+  clearAudio.hidden = !audio;
+  file.disabled = record.disabled = !!audio;
+  revision++;
+}
+file.addEventListener('change', () => attach(file.files[0]));
+clearAudio.onclick = () => { attach(null); (supported ? record : file).focus(); };
+record.onclick = async () => {
+  if (recorder) {
+    record.disabled = true;
+    if (recorder.state !== 'inactive') recorder.stop();
+    return;
+  }
+  button.disabled = file.disabled = record.disabled = true;
+  voiceStatus.textContent = 'Solicitando permiso para el micrófono…';
+  let stream;
+  const reset = () => {
+    clearTimeout(timer);
+    stream?.getTracks().forEach(track => track.stop());
+    recorder = null;
+    record.textContent = 'Grabar audio';
+    record.classList.remove('live');
+    button.disabled = file.disabled = record.disabled = false;
+  };
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({audio:true});
+    const chunks = [];
+    const current = new MediaRecorder(stream);
+    recorder = current;
+    current.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+    current.onerror = () => { reset(); voiceStatus.textContent = 'No se pudo grabar el audio.'; };
+    current.onstop = () => {
+      if (current !== recorder) return;
+      reset();
+      attach(new Blob(chunks, {type:chunks[0]?.type || current.mimeType}));
+    };
+    current.start();
+    timer = setTimeout(() => { if (current.state === 'recording') current.stop(); }, 299000);
+    record.textContent = 'Parar';
+    record.classList.add('live');
+    record.disabled = false;
+    voiceStatus.textContent = 'Grabando…';
+  } catch {
+    reset();
+    voiceStatus.textContent = 'No se pudo usar el micrófono. Revisa los permisos o adjunta un archivo.';
+  }
+};
 form.addEventListener('submit', async event => {
   event.preventDefault();
   if (button.disabled) return;
   const submitted = revision;
-  const data = Object.fromEntries(new FormData(form));
-  if (!data.body.trim()) { notice.textContent = 'Escribe una entrada.'; return; }
-  button.disabled = true;
-  notice.textContent = 'Guardando…';
+  const fields = new FormData(form);
+  const data = Object.fromEntries(fields);
+  if (!audio && !data.body.trim()) { notice.textContent = 'Escribe una entrada o adjunta un audio.'; return; }
+  const headers = {'X-CSRF-Token':form.dataset.token};
+  if (audio) {
+    fields.append('audio', audio, 'voz');
+    fields.append('key', key);
+  } else headers['Content-Type'] = 'application/json';
+  button.disabled = record.disabled = file.disabled = clearAudio.disabled = true;
+  notice.textContent = audio ? 'Subiendo audio…' : 'Guardando…';
   try {
-    const response = await fetch(form.action, {
-      method: 'POST', headers: {'Content-Type':'application/json', 'X-CSRF-Token':form.dataset.token},
-      body: JSON.stringify(data), redirect: 'error'
+    const response = await fetch(audio ? '/family-notes/audio' : form.action, {
+      method:'POST', headers, body:audio ? fields : JSON.stringify(data), redirect:'error'
     });
+    const errors = {403:'Revisa tu sesión y el permiso del diario.',413:'El audio o la nota superan el límite.',415:'Formato no admitido. Usa WAV, MP3, M4A, Ogg o WebM.',507:'No queda espacio para audio.',409:'No se pudo confirmar este audio. Revisa el diario antes de volver a intentarlo.'};
+    if (errors[response.status]) { notice.textContent = errors[response.status]; return; }
     if (response.status !== 201) throw Error();
     const result = await response.json();
     if (!result.saved || !Array.isArray(result.entries)) throw Error();
@@ -85,18 +176,33 @@ form.addEventListener('submit', async event => {
       day.textContent = entry.occurred_on;
       text.textContent = entry.body;
       article.append(author, ' · ', day, text);
+      if (entry.status === 'done') {
+        const state = document.createElement('span');
+        state.textContent = 'Transcrito; audio eliminado';
+        article.append(state);
+      } else if (entry.audio) {
+        const state = document.createElement('span');
+        state.textContent = {pending:'Pendiente',processing:'Transcribiendo',error:'Error de transcripción. Se conserva el audio.'}[entry.status];
+        const link = document.createElement('a');
+        link.href = entry.audio;
+        link.textContent = 'Descargar audio';
+        article.append(state, link);
+      }
       return article;
     });
     document.querySelector('#entries').replaceChildren(...articles);
-    if (revision === submitted) {
+    const unchanged = revision === submitted;
+    const hadAudio = !!audio;
+    if (hadAudio) attach(null);
+    if (unchanged) {
       form.elements.body.value = '';
-      notice.textContent = 'Entrada guardada.';
+      notice.textContent = hadAudio ? 'Audio guardado. Puedes cerrar la página y volver más tarde para ver la transcripción.' : 'Entrada guardada.';
     } else {
       notice.textContent = 'Entrada guardada. Los cambios posteriores siguen sin guardar.';
     }
   } catch {
     notice.textContent = 'No se pudo confirmar el guardado. Comprueba el diario antes de repetir.';
-  } finally { button.disabled = false; }
+  } finally { button.disabled = clearAudio.disabled = false; file.disabled = record.disabled = !!audio; }
 });
 </script>
 </html>

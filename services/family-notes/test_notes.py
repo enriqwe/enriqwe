@@ -386,7 +386,7 @@ def test_mobile(client, width):
         page.locator("[type=date]").fill("2024-01-02")
         body = "ñ\n" + "x" * 700
         page.locator("textarea").fill(body)
-        page.locator("button").click()
+        page.get_by_role("button", name="Guardar entrada").click()
         page.get_by_text("Entrada guardada.").wait_for()
         assert page.locator("article p").text_content() == body
         assert page.evaluate("document.documentElement.scrollWidth") == width
@@ -404,7 +404,7 @@ def test_build_recipe():
     recipe = (root / "Dockerfile").read_text().splitlines()
     assert (
         recipe[0]
-        == "FROM registry.fly.io/enriqwe-hub@sha256:5e2a6e2ea6bba3908331cecf77f7d86fde132510f0a64b2bd19f4935e978cd7e"
+        == "FROM registry.fly.io/enriqwe-hub@sha256:e32699927b2922544777a5ab32aff511e3725203ab81ff24d8748724694a5ebf"
     )
     assert all(line.startswith(("COPY ", "RUN ")) for line in recipe[1:])
     for name in ("overlay.py", "family_notes.py", "templates/family_notes.html"):
@@ -427,31 +427,30 @@ def test_source_guard(which):
         )
 
 
-@pytest.mark.parametrize("copies", [0, 2])
-def test_anchors(copies, monkeypatch):
+@pytest.mark.parametrize(
+    "marker",
+    [
+        '"key": "family-notes"',
+        "import family_notes",
+        "family_notes.register(app, auth, require_access)",
+    ],
+)
+def test_dashboard_integration_required(marker, monkeypatch):
     import overlay
 
     raw = (SOURCE / "dashboard_server.py").read_bytes()
     auth = (SOURCE / "auth_core.py").read_bytes()
-    assert hasattr(overlay, "PATCHES") and overlay.PATCHES
-    for anchor, _ in overlay.PATCHES:
-        changed = raw.replace(anchor.encode(), anchor.encode() * copies)
-        monkeypatch.setattr(overlay, "EXPECTED", sha256(changed).hexdigest())
-        with pytest.raises(ValueError, match="anchor"):
-            overlay.transform(changed, auth)
+    changed = raw.replace(marker.encode(), b"", 1)
+    monkeypatch.setattr(overlay, "EXPECTED", sha256(changed).hexdigest())
+    with pytest.raises(ValueError, match="integration"):
+        overlay.transform(changed, auth)
 
 
-@pytest.mark.parametrize("copies", [0, 2])
-def test_auth_anchors(copies, monkeypatch):
+def test_auth_source_verified_without_rewrite():
     import overlay
 
     auth = (SOURCE / "auth_core.py").read_bytes()
-    assert hasattr(overlay, "AUTH_PATCHES") and overlay.AUTH_PATCHES
-    for anchor, _ in overlay.AUTH_PATCHES:
-        changed = auth.replace(anchor.encode(), anchor.encode() * copies)
-        monkeypatch.setattr(overlay, "AUTH_EXPECTED", sha256(changed).hexdigest())
-        with pytest.raises(ValueError, match="auth patch anchor"):
-            overlay.transform_auth(changed)
+    assert overlay.transform_auth(auth) == auth
 
 
 @pytest.mark.parametrize("draft", ["next", "same"])
@@ -494,7 +493,7 @@ def test_server_snapshot(client, app, draft):
         page.locator("textarea").fill("same")
         text = "<b>0</b>"
         assert submit(other, dict(VALID, body=text)).status_code == 201
-        page.locator("button").click()
+        page.get_by_role("button", name="Guardar entrada").click()
         page.get_by_text("Los cambios posteriores", exact=False).wait_for()
         expected = ["same", text] + [str(i) for i in range(19, 1, -1)]
         assert page.locator("textarea").input_value() == draft
