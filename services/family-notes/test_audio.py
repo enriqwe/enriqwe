@@ -165,6 +165,84 @@ def test_transcript_write_failure_keeps_audio(client, app, worker):
     assert size == len(wav())
 
 
+def test_orphaned_upload_replay_conflicts_and_retains_audio(client):
+    import family_notes as journal
+
+    assert upload(client).status_code == 201
+    audio_path = client.get(EXPORT).json[0]["audio"]
+    with journal.database() as db:
+        db.execute(
+            "DELETE FROM notes WHERE id=(SELECT note FROM voice LIMIT 1)"
+        )
+
+    replayed = upload(client)
+    assert replayed.status_code == 409
+    with journal.database() as db:
+        voice = db.execute("SELECT status,length(audio) AS size FROM voice").fetchone()
+    assert voice["status"] == "pending" and voice["size"] == len(wav())
+    assert client.get(audio_path).data == wav()
+
+
+def test_orphaned_voice_row_keeps_audio_until_note_update_succeeds(client, app, worker):
+    import family_notes as journal
+
+    upload(client)
+    audio_path = client.get(EXPORT).json[0]["audio"]
+    bot = app.test_client()
+    job = bot.post(CLAIM, headers=worker)
+    with journal.database() as db:
+        db.execute(
+            "DELETE FROM notes WHERE id=(SELECT note FROM voice WHERE lease=?)",
+            (job.headers["X-Lease"],),
+        )
+
+    response = bot.post(
+        FINISH,
+        headers=worker,
+        json={"lease": job.headers["X-Lease"], "text": "hola"},
+    )
+    assert response.status_code == 409
+    with journal.database() as db:
+        row = db.execute("SELECT status,length(audio) AS size FROM voice").fetchone()
+    assert row["status"] == "processing" and row["size"] == len(wav())
+    assert client.get(audio_path).data == wav()
+
+
+def test_orphaned_voice_lease_cannot_target_reused_note_id(client, app, worker):
+    import family_notes as journal
+
+    upload(client)
+    bot = app.test_client()
+    job = bot.post(CLAIM, headers=worker)
+    with journal.database() as db:
+        note_id = db.execute(
+            "SELECT note FROM voice WHERE lease=?", (job.headers["X-Lease"],)
+        ).fetchone()[0]
+        db.execute("DELETE FROM notes WHERE id=?", (note_id,))
+
+    saved = client.post(
+        URL,
+        json=dict(VALID, body="nuevo"),
+        headers={"X-CSRF-Token": csrf_from(client.get(URL))},
+    )
+    assert saved.status_code == 201
+    with journal.database() as db:
+        new_note_id = db.execute("SELECT id FROM notes").fetchone()[0]
+
+    finished = bot.post(
+        FINISH,
+        headers=worker,
+        json={"lease": job.headers["X-Lease"], "text": "transcripcion antigua"},
+    )
+    assert finished.status_code == 409
+    assert new_note_id != note_id
+    (note,) = client.get(EXPORT).json
+    assert note["body"] == "nuevo"
+    with journal.database() as db:
+        voice = db.execute("SELECT status,length(audio) AS size FROM voice").fetchone()
+    assert voice["status"] == "processing" and voice["size"] == len(wav())
+
+
 def test_audio_id_above_sqlite_integer_range_returns_404(client):
     upload(client)
     response = client.get(f"{AUDIO}/{2**63}")
@@ -203,6 +281,39 @@ def local_portal(client):
         )
 
     return serve
+
+
+def test_voice_ui_conflict_message(client):
+    import os
+
+    from playwright.sync_api import sync_playwright
+
+    serve = local_portal(client)
+
+    def conflict(route):
+        if route.request.url.endswith(AUDIO) and route.request.method == "POST":
+            route.fulfill(status=409, content_type="text/plain", body="")
+        else:
+            serve(route)
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("CHROMIUM"))
+        page = browser.new_page(
+            viewport={"width": 360, "height": 780}, is_mobile=True
+        )
+        page.set_default_timeout(4000)
+        page.route("**/*", conflict)
+        page.goto("http://localhost" + URL)
+        page.locator("fieldset label").last.click()
+        page.locator("input[type=file]").set_input_files(
+            {"name": "voz.wav", "mimeType": "audio/wav", "buffer": wav()}
+        )
+        page.get_by_role("button", name="Guardar entrada").click()
+        page.get_by_text(
+            "No se pudo confirmar este audio. Revisa el diario antes de volver a intentarlo.",
+            exact=True,
+        ).wait_for()
+        browser.close()
 
 
 @pytest.mark.parametrize("width", [360, 1280])

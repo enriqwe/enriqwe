@@ -162,7 +162,7 @@ form.addEventListener('submit', async event => {
     const response = await fetch(audio ? '/family-notes/audio' : form.action, {
       method:'POST', headers, body:audio ? fields : JSON.stringify(data), redirect:'error'
     });
-    const errors = {403:'Revisa tu sesión y el permiso del diario.',413:'El audio o la nota superan el límite.',415:'Formato no admitido. Usa WAV, MP3, M4A, Ogg o WebM.',507:'No queda espacio para audio.',409:'El audio ya se guardó con otra nota. Revisa el diario.'};
+    const errors = {403:'Revisa tu sesión y el permiso del diario.',413:'El audio o la nota superan el límite.',415:'Formato no admitido. Usa WAV, MP3, M4A, Ogg o WebM.',507:'No queda espacio para audio.',409:'No se pudo confirmar este audio. Revisa el diario antes de volver a intentarlo.'};
     if (errors[response.status]) { notice.textContent = errors[response.status]; return; }
     if (response.status !== 201) throw Error();
     const result = await response.json();

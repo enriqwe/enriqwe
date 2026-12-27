@@ -53,6 +53,12 @@ def audio_modules():
     import av
     import numpy as np
 
+    try:
+        av_version = tuple(int(part) for part in av.__version__.split("."))
+    except (AttributeError, TypeError, ValueError):
+        raise RuntimeError("PyAV 18.1.1 or later is required") from None
+    if av_version[:3] < (18, 1, 1):
+        raise RuntimeError("PyAV 18.1.1 or later is required")
     return av, np
 
 

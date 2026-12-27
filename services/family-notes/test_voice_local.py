@@ -4,6 +4,7 @@ import io
 import os
 import socket
 import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -11,6 +12,26 @@ import pytest
 from test_audio import CLAIM, EXPORT, FINISH, local_portal, upload
 
 pytest_plugins = ["test_audio"]
+
+
+@pytest.mark.parametrize(
+    ("version", "accepted"),
+    [("18.1.0", False), ("18.1.1", True), ("19.0.0", True)],
+)
+def test_audio_modules_requires_pyav_without_double_free(monkeypatch, version, accepted):
+    import voice_worker as worker
+
+    fake_av = SimpleNamespace(__version__=version)
+    fake_numpy = SimpleNamespace()
+    monkeypatch.setitem(sys.modules, "av", fake_av)
+    monkeypatch.setitem(sys.modules, "numpy", fake_numpy)
+
+    if not accepted:
+        with pytest.raises(RuntimeError, match="PyAV 18.1.1 or later is required"):
+            worker.audio_modules()
+        return
+
+    assert worker.audio_modules() == (fake_av, fake_numpy)
 
 
 def test_model_readiness_is_checked_before_claim(client, app, worker, monkeypatch):

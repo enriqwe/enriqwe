@@ -46,6 +46,11 @@ def database():
             fingerprint TEXT NOT NULL, ext TEXT NOT NULL, audio BLOB NOT NULL,
             status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,
             lease TEXT, expires INTEGER NOT NULL DEFAULT 0, receipt TEXT)""")
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS note_id_sequence (
+                singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                last_id INTEGER NOT NULL)"""
+        )
         yield conn
 
 
@@ -73,6 +78,29 @@ def latest(conn, export=False):
 MAX_SQLITE_INTEGER = (1 << 63) - 1
 MAX_AUDIO = 12 * 1024**2
 QUOTA = 128 * 1024**2
+
+
+def next_note_id(conn):
+    maximum = conn.execute(
+        """SELECT max(note_id) FROM (
+               SELECT id AS note_id FROM notes
+               UNION ALL SELECT note AS note_id FROM voice
+           )"""
+    ).fetchone()[0] or 0
+    conn.execute(
+        "INSERT OR IGNORE INTO note_id_sequence(singleton,last_id) VALUES (1,?)",
+        (maximum,),
+    )
+    last_id = conn.execute(
+        "SELECT last_id FROM note_id_sequence WHERE singleton=1"
+    ).fetchone()[0]
+    note_id = max(last_id, maximum) + 1
+    if note_id > MAX_SQLITE_INTEGER:
+        abort(make_response("", 507))
+    conn.execute(
+        "UPDATE note_id_sequence SET last_id=? WHERE singleton=1", (note_id,)
+    )
+    return note_id
 
 
 def audio_type(data, mime):
@@ -117,10 +145,14 @@ def enqueue(conn, account, fields):
     fingerprint = sha256(repr((*fields, ext)).encode() + data).hexdigest()
     conn.execute("BEGIN IMMEDIATE")
     existing = conn.execute(
-        "SELECT fingerprint FROM voice WHERE request_id=?", (ident,)
+        "SELECT fingerprint,note FROM voice WHERE request_id=?", (ident,)
     ).fetchone()
     if existing:
-        if existing[0] != fingerprint:
+        if existing["fingerprint"] != fingerprint:
+            abort(409)
+        if not conn.execute(
+            "SELECT 1 FROM notes WHERE id=?", (existing["note"],)
+        ).fetchone():
             abort(409)
         return
     used = conn.execute("SELECT coalesce(sum(length(audio)),0) FROM voice").fetchone()[
@@ -129,10 +161,12 @@ def enqueue(conn, account, fields):
     free = shutil.disk_usage(Path(DATABASE).parent).free
     if used + len(data) > QUOTA or free < 64 * 1024**2 + 2 * len(data):
         abort(make_response("", 507))
-    note = conn.execute(
-        "INSERT INTO notes(author, occurred_on, body, created_at) VALUES (?,?,?,?)",
-        (*fields, datetime.now(UTC).isoformat()),
-    ).lastrowid
+    note = next_note_id(conn)
+    conn.execute(
+        """INSERT INTO notes(id,author,occurred_on,body,created_at)
+           VALUES (?,?,?,?,?)""",
+        (note, *fields, datetime.now(UTC).isoformat()),
+    )
     conn.execute(
         "INSERT INTO voice(note,request_id,fingerprint,ext,audio) VALUES (?,?,?,?,?)",
         (note, ident, fingerprint, ext, data),
@@ -169,9 +203,12 @@ def register(app, auth, require_access):
                 abort(403)
             fields = entry_fields()
             with database() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                note_id = next_note_id(conn)
                 conn.execute(
-                    "INSERT INTO notes(author, occurred_on, body, created_at) VALUES (?,?,?,?)",
-                    (*fields, datetime.now(UTC).isoformat()),
+                    """INSERT INTO notes(id,author,occurred_on,body,created_at)
+                       VALUES (?,?,?,?,?)""",
+                    (note_id, *fields, datetime.now(UTC).isoformat()),
                 )
                 entries = latest(conn)
             response = jsonify(saved=True, entries=entries)
@@ -318,11 +355,13 @@ def register(app, auth, require_access):
             status = "error"
             if text:
                 status = "done"
-                conn.execute(
+                updated = conn.execute(
                     """UPDATE notes SET body=CASE WHEN body='' THEN ? ELSE body||? END
                                 WHERE id=?""",
                     (text, "\n\n" + text, row["note"]),
-                )
+                ).rowcount
+                if updated != 1:
+                    abort(409)
             elif data["error"] == "retry" and row["attempts"] < 3:
                 status = "pending"
             conn.execute(
