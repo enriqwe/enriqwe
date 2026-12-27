@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="es">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Diario</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f6f5ef;color:#1b332f;font:1rem/1.5 system-ui,sans-serif}
+main{max-width:42rem;margin:auto;padding:12px 16px 48px}
+a{display:inline-flex;align-items:center;min-height:44px;color:#106457;text-underline-offset:4px}
+h1,h2{font-family:Georgia,serif;line-height:1.2;margin:8px 0 16px}
+h1{font-size:2.4rem}h2{margin:32px 0 0}
+form,article{background:white;border:1px solid #d5ded8;border-radius:18px;padding:clamp(16px,4vw,24px)}
+form{display:grid;gap:16px}form>*{min-width:0}label,legend,button{font-weight:600}
+fieldset{margin:0;border:0;padding:0;display:grid;grid-template-columns:1fr 1fr;gap:10px}
+legend{padding:0 0 6px}
+fieldset label,button,input[type=date],textarea{border:1px solid #80968f;border-radius:10px;min-height:48px}
+fieldset label{display:flex;align-items:center;justify-content:center;gap:6px;cursor:pointer}
+input[type=radio]{accent-color:#106457;margin:0;width:17px;height:17px}
+label:has(:checked){background:#e5f4ed;border-color:#106457;color:#094f44}
+input[type=date],textarea,button{display:block;width:100%;min-width:0;font:inherit;color:inherit;padding:10px;background:white}
+input[type=date],textarea{margin-top:6px;font-weight:400}
+textarea{resize:vertical}
+button{border:none;background:#106457;color:white;font-weight:bold;cursor:pointer}
+button:disabled{opacity:.7}
+[role=status]{color:#09574a;font-weight:600}[role=status]:empty{display:none}
+article{margin-top:12px}article p{white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0 0}
+</style>
+<main>
+  <a href="/">← Inicio</a>
+  <h1>Diario</h1>
+  <form method="post" autocomplete="off" data-token="{{ csrf }}">
+    <fieldset><legend>¿Quién escribe?</legend>
+      {% for name in authors %}
+        <label><input type="radio" name="author" value="{{ name }}" required>{{ name }}</label>
+      {% endfor %}
+    </fieldset>
+    <label>Fecha<input type="date" name="occurred_on" value="{{ today }}" required></label>
+    <label>Entrada<textarea name="body" rows="6" required spellcheck="false"></textarea></label>
+    <button>Guardar entrada</button>
+    <div role="status"></div>
+  </form>
+  <section>
+  <h2>Últimas entradas</h2>
+  <a href="{{ url_for('journal_export') }}">Descargar todo en JSON</a>
+  <div id="entries">
+  {% for entry in entries %}
+    <article><strong>{{ entry.author }}</strong> · <time>{{ entry.occurred_on }}</time>
+      <p>{{ entry.body }}</p>
+    </article>
+  {% else %}
+    <p>Aún no hay entradas.</p>
+  {% endfor %}
+  </div>
+  </section>
+</main>
+<script>
+const form = document.querySelector('form');
+const notice = form.querySelector('[role=status]');
+const button = form.querySelector('button');
+let revision = 0;
+form.addEventListener('input', () => { revision++; notice.textContent = ''; });
+form.addEventListener('submit', async event => {
+  event.preventDefault();
+  if (button.disabled) return;
+  const submitted = revision;
+  const data = Object.fromEntries(new FormData(form));
+  if (!data.body.trim()) { notice.textContent = 'Escribe una entrada.'; return; }
+  button.disabled = true;
+  notice.textContent = 'Guardando…';
+  try {
+    const response = await fetch(form.action, {
+      method: 'POST', headers: {'Content-Type':'application/json', 'X-CSRF-Token':form.dataset.token},
+      body: JSON.stringify(data), redirect: 'error'
+    });
+    if (response.status !== 201) throw Error();
+    const result = await response.json();
+    if (!result.saved || !Array.isArray(result.entries)) throw Error();
+    const articles = result.entries.map(entry => {
+      const article = document.createElement('article');
+      const author = document.createElement('strong');
+      const day = document.createElement('time');
+      const text = document.createElement('p');
+      author.textContent = entry.author;
+      day.textContent = entry.occurred_on;
+      text.textContent = entry.body;
+      article.append(author, ' · ', day, text);
+      return article;
+    });
+    document.querySelector('#entries').replaceChildren(...articles);
+    if (revision === submitted) {
+      form.elements.body.value = '';
+      notice.textContent = 'Entrada guardada.';
+    } else {
+      notice.textContent = 'Entrada guardada. Los cambios posteriores siguen sin guardar.';
+    }
+  } catch {
+    notice.textContent = 'No se pudo confirmar el guardado. Comprueba el diario antes de repetir.';
+  } finally { button.disabled = false; }
+});
+</script>
+</html>
